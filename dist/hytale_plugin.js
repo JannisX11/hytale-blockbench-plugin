@@ -4339,6 +4339,38 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     track({ delete() {
       document.removeEventListener("keydown", startUVNavigate);
     } });
+    let setting_used = /* @__PURE__ */ new Set();
+    let toggle_pen_pressure = new Toggle("toggle_pen_pressure", {
+      icon: "touch_long",
+      category: "paint",
+      condition: { modes: ["paint"] },
+      name: "Toggle Pen Pressure",
+      description: "Enable or disable Pen Pressure sensitivity",
+      onChange() {
+        if (!toggle_pen_pressure.value) {
+          console.log("none");
+          setting_used.clear();
+          if (settings.brush_opacity_modifier.value == "pressure") {
+            settings.brush_opacity_modifier.set("none");
+            setting_used.add("opacity");
+          }
+          if (settings.brush_size_modifier.value == "pressure") {
+            settings.brush_size_modifier.set("none");
+            setting_used.add("size");
+          }
+        } else {
+          if (setting_used.has("opacity")) {
+            settings.brush_opacity_modifier.set("pressure");
+          }
+          if (setting_used.has("size") || !setting_used.has("opacity")) {
+            settings.brush_size_modifier.set("pressure");
+          }
+        }
+      }
+    });
+    let value = settings.brush_opacity_modifier.value == "pressure" || settings.brush_size_modifier.value == "pressure";
+    toggle_pen_pressure.set(value);
+    track(toggle_pen_pressure);
   }
 
   // src/pivot_snap.ts

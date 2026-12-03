@@ -508,5 +508,27 @@
 				]
 			}
 		]
+	},
+	"0.12.0": {
+		"title": "0.12.0",
+		"date": "2026-12-03",
+		"author": "JannisX11, Kanno",
+		"categories": [
+			{
+				"title": "Features",
+				"list": [
+					"In Hytale formats the Eraser now works regardless of the Lock Alpha setting",
+					"Added new keybinding for UV viewport / 2D editor pan navigation without mouse input. Unassigned by default, can be assigned to any key.",
+					"When a bone chain is selected, the selection will now appear in a green color to indicate the difference in selection",
+					"Added new toggle 'Toggle Pen Pressure' to quickly turn on/off brush pressure sensitivity"
+				]
+			},
+			{
+				"title": "Fixes",
+				"list": [
+					"Fixed newly created quads appearing at the scene origin rather than at the pivot of the selected group"
+				]
+			}
+		]
 	}
 }

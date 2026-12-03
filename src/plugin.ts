@@ -25,6 +25,9 @@ import { setupGroupRotation } from "./group_rotation";
 import { setupRotationGizmo } from "./rotation_gizmo";
 import { setupShortcuts } from "./shortcuts";
 import { setupPivotSnap } from "./pivot_snap";
+import { setupEraserLockAlpha } from "./eraser_lock_alpha";
+import { setupUITweaks } from "./ui_tweaks";
+import { setupFirstPerson } from "./first_person";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -34,7 +37,7 @@ BBPlugin.register('hytale_plugin', {
     description: 'Create models and animations for Hytale',
     tags: ['Hytale'],
     variant: 'both',
-    min_version: '5.0.5',
+    min_version: '5.2.0',
     await_loading: true,
     has_changelog: true,
 	creation_date: "2025-12-22",
@@ -55,6 +58,7 @@ BBPlugin.register('hytale_plugin', {
         setupAnimation();
         setupAnimationCodec();
         setupAttachments();
+        setupFirstPerson();
         setupOutlinerFilter();
         setupChecks();
         setupPhotoshopTools();
@@ -67,7 +71,9 @@ BBPlugin.register('hytale_plugin', {
         setupPreviewScenes();
         setupUVCanvasResize();
         setupShortcuts();
+        setupUITweaks();
         setupPivotSnap();
+        setupEraserLockAlpha();
 
         // Collections panel setting
         let panel_setup_listener: Deletable;

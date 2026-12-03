@@ -2210,7 +2210,7 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
   // package.json
   var package_default = {
     name: "hytale-blockbench-plugin",
-    version: "0.11.0",
+    version: "0.12.0",
     description: "Create models and animations for Hytale",
     main: "src/plugin.ts",
     type: "module",

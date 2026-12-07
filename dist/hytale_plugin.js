@@ -4664,6 +4664,52 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/pivot_gizmo.ts
+  var DOT_RADIUS = 0.07;
+  var TIPS = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+  function setupPivotGizmo() {
+    const translateGizmo = Transformer.children.find((child) => {
+      let handleGizmos = child.handleGizmos;
+      return handleGizmos && Object.keys(handleGizmos).sort().join() === "X,Y,Z";
+    });
+    if (!translateGizmo) return;
+    let dotGeometry = new THREE.SphereGeometry(DOT_RADIUS, 16, 12);
+    let pairs = [];
+    for (let axis of ["X", "Y", "Z"]) {
+      let arrow = translateGizmo.handleGizmos[axis][0][0];
+      if (!(arrow instanceof THREE.Mesh)) continue;
+      let dot = new THREE.Mesh(dotGeometry, arrow.material);
+      dot.name = axis;
+      dot.position.set(...TIPS[axis]);
+      dot.renderOrder = arrow.renderOrder;
+      dot.visible = false;
+      translateGizmo.handles.add(dot);
+      pairs.push({ arrow, dot });
+    }
+    function update() {
+      let pivot = isHytaleFormat() && Toolbox.selected?.id === "pivot_tool";
+      for (let { arrow, dot } of pairs) {
+        arrow.visible = !pivot;
+        dot.visible = pivot;
+      }
+    }
+    let listeners = [
+      Blockbench.on("update_selection", update),
+      Blockbench.on("select_mode", update),
+      Blockbench.on("select_project", update)
+    ];
+    update();
+    track(...listeners, {
+      delete() {
+        for (let { arrow, dot } of pairs) {
+          translateGizmo.handles.remove(dot);
+          arrow.visible = true;
+        }
+        dotGeometry.dispose();
+      }
+    });
+  }
+
   // src/shortcuts.ts
   function setupShortcuts() {
     const brush_tool = BarItems.brush_tool;
@@ -5848,6 +5894,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupElements();
       setupGroupRotation();
       setupRotationGizmo();
+      setupPivotGizmo();
       setupPivotControl();
       setupAnimation();
       setupAnimationCodec();

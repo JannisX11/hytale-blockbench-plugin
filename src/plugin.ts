@@ -23,6 +23,7 @@ import { setupPivotControl } from "./pivot_control";
 import { setupChangeOrientation } from "./change_orientation";
 import { setupGroupRotation } from "./group_rotation";
 import { setupRotationGizmo } from "./rotation_gizmo";
+import { setupPivotGizmo } from "./pivot_gizmo";
 import { setupShortcuts } from "./shortcuts";
 import { setupPivotSnap } from "./pivot_snap";
 import { setupEraserLockAlpha } from "./eraser_lock_alpha";
@@ -54,6 +55,7 @@ BBPlugin.register('hytale_plugin', {
         setupElements();
         setupGroupRotation();
         setupRotationGizmo();
+        setupPivotGizmo();
         setupPivotControl();
         setupAnimation();
         setupAnimationCodec();

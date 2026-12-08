@@ -2,7 +2,8 @@
 //! Licensed under the GNU General Public License, see LICENSE.MD
 
 import { track } from "./cleanup";
-import { FORMAT_IDS } from "./formats";
+import { FORMAT_IDS, isHytaleFormat } from "./formats";
+import { applyUVGroupRotation, captureUVGroupRotation, UVGroupRotation } from "./uv_group_rotation";
 
 interface LinkedSession {
     texture: Texture;
@@ -23,6 +24,9 @@ let layerRotationState: {
     snapshots: Map<string, LayerSnapshot>;
     originalRotations: Map<string, number>;
 } | null = null;
+
+// Group captured when the rotation slider starts: faces turn together only from a shared rotation
+let sliderGroupState: { group: UVGroupRotation; originalRotation: number } | null = null;
 
 function shouldUseLinkedMode(): boolean {
     return !!(
@@ -450,7 +454,8 @@ function applyLayerRotations(
     syncLayerOffsets(session, UVEditor.getMappableElements(), session.texture);
 }
 
-function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
+// Corner-drag rotation for Hytale formats: with UV link the pixels follow, with several faces they turn as a group
+function hytaleRotateFace(this: any, event: MouseEvent | TouchEvent, linked: boolean) {
     let me = event as MouseEvent;
     if (me.which === 2 || me.which === 3) return;
     event.stopPropagation();
@@ -458,17 +463,7 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
 
     let elements = UVEditor.getMappableElements();
     let texture = this.texture as Texture;
-    if (!texture) return;
-
-    Undo.initEdit({
-        elements,
-        uv_only: true,
-        bitmap: true,
-        textures: [texture]
-    } as any);
-
-    let session = ensureSession(texture, elements);
-    createLayersForDraggedFaces(session, elements, texture);
+    if (linked && !texture) return;
 
     let faceCenter = [0, 0];
     let points = 0;
@@ -487,7 +482,23 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
     faceCenter[0] /= points;
     faceCenter[1] /= points;
 
-    let snapshots = captureLayerSnapshotsForRotation(session);
+    let group = captureUVGroupRotation(elements);
+    if (group) faceCenter = [...group.center];
+
+    Undo.initEdit({
+        elements,
+        uv_only: true,
+        bitmap: linked,
+        textures: linked ? [texture] : undefined
+    });
+
+    let session: LinkedSession | null = null;
+    let snapshots: Map<string, LayerSnapshot> | null = null;
+    if (linked) {
+        session = ensureSession(texture, elements);
+        createLayersForDraggedFaces(session, elements, texture);
+        snapshots = captureLayerSnapshotsForRotation(session);
+    }
 
     let frameOffset = ($ as any)(this.$refs.frame).offset();
     let pixelSize = UVEditor.getUVPixelSize();
@@ -532,8 +543,11 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
             }
 
             UVEditor.turnMapping();
-            applyLayerRotations(session, snapshots, () => cumulativeRotation);
-            (texture as any).updateLayerChanges(false);
+            if (group) applyUVGroupRotation(group, cumulativeRotation);
+            if (session && snapshots) {
+                applyLayerRotations(session, snapshots, () => cumulativeRotation);
+                texture.updateLayerChanges(false);
+            }
 
             lastAngle = angle;
             UVEditor.loadData();
@@ -549,7 +563,7 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
         (window as any).removeEventListeners(document, 'mouseup touchend', stop);
         scope.helper_lines.x = scope.helper_lines.y = -1;
         if (dragging) {
-            (texture as any).updateLayerChanges(true);
+            if (session) texture.updateLayerChanges(true);
             UVEditor.disableAutoUV();
             Undo.finishEdit('Rotate UV');
             setTimeout(() => scope.dragging_uv = false, 10);
@@ -732,11 +746,14 @@ export function setupNondestructiveUVMove() {
         }
     });
 
-    // Intercept rotateFace (corner drag) to rotate layers instead of corrupting texture.ctx
+    // Intercept rotateFace (corner drag): layers instead of texture.ctx, several faces as one group
     let originalRotateFace = vue.rotateFace;
     vue.rotateFace = function (event: MouseEvent | TouchEvent) {
         if (shouldUseLinkedMode()) {
-            return linkedRotateFace.call(this, event);
+            return hytaleRotateFace.call(this, event, true);
+        }
+        if (isHytaleFormat() && captureUVGroupRotation(UVEditor.getMappableElements())) {
+            return hytaleRotateFace.call(this, event, false);
         }
         return originalRotateFace.call(this, event);
     };
@@ -754,6 +771,12 @@ export function setupNondestructiveUVMove() {
         let originalOnAfter = rotationSlider.onAfter;
 
         rotationSlider.onBefore = function (...args: any[]) {
+            let group = captureUVGroupRotation(UVEditor.getMappableElements());
+            let rotations = new Set(group?.faces.map(({ face }) => face.rotation || 0));
+            sliderGroupState = group && rotations.size === 1
+                ? { group, originalRotation: [...rotations][0] }
+                : null;
+
             if (shouldUseLinkedMode()) {
                 let texture = (UVEditor as any).vue?.texture as Texture;
                 if (!texture) return originalOnBefore?.apply(this, args);
@@ -775,6 +798,7 @@ export function setupNondestructiveUVMove() {
         };
 
         rotationSlider.onAfter = function (...args: any[]) {
+            sliderGroupState = null;
             if (layerRotationState && activeSession) {
                 (activeSession.texture as any).updateLayerChanges(true);
                 layerRotationState = null;
@@ -792,8 +816,12 @@ export function setupNondestructiveUVMove() {
 
     (UVEditor as any).rotate = function (...args: any[]) {
         originalRotate(...args);
+        let value = parseInt(rotationSlider?.get() || '0');
+        if (sliderGroupState) {
+            applyUVGroupRotation(sliderGroupState.group, value - sliderGroupState.originalRotation);
+            UVEditor.loadData();
+        }
         if (layerRotationState && activeSession) {
-            let value = parseInt(rotationSlider?.get() || '0');
             applyLayerRotations(activeSession, layerRotationState.snapshots, key => {
                 let origRot = layerRotationState!.originalRotations.get(key) || 0;
                 return (value - origRot + 360) % 360;

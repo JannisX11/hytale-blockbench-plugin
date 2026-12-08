@@ -75,19 +75,23 @@
       value: true
     });
     track(setting2);
+    let picked = null;
+    let last_shown = null;
     let handler = Blockbench.on("select_texture", (arg) => {
       if (!isHytaleFormat()) return;
-      if (setting2.value == false) return;
       let texture = arg.texture;
-      let texture_group = texture.getGroup();
-      if (texture_group) {
-        let collection = Collection.all.find((c) => c.name == texture_group.name);
-        if (collection) {
-          collection.texture = texture.uuid;
-          Canvas.updateAllFaces(texture);
+      if (Modes.paint) picked = { texture, elements: Outliner.selected.slice() };
+      if (setting2.value) {
+        let texture_group = texture.getGroup();
+        if (texture_group) {
+          let collection = Collection.all.find((c) => c.name == texture_group.name);
+          if (collection) {
+            collection.texture = texture.uuid;
+            Canvas.updateAllFaces(texture);
+          }
+        } else {
+          texture.setAsDefaultTexture();
         }
-      } else {
-        texture.setAsDefaultTexture();
       }
       UVEditor.vue.updateTexture();
     });
@@ -96,22 +100,48 @@
     let originalUpdateTexture = vue.updateTexture;
     vue.updateTexture = function() {
       originalUpdateTexture.call(this);
-      if (!isHytaleFormat() || this.texture !== 0) return;
-      for (let element of UVEditor.getMappableElements()) {
-        let selected2 = UVEditor.getSelectedFaces(element).map((key) => element.faces[key]);
-        let texture = [...selected2, ...Object.values(element.faces)].map((face) => face.getTexture()).find((tex) => tex instanceof Texture);
-        if (!texture) continue;
+      if (!isHytaleFormat()) return;
+      let texture = getPreferredTexture(this.texture);
+      if (texture && texture != this.texture) {
         this.texture = texture;
+        if (!UVEditor.isBoxUV() && UVEditor.auto_grid) {
+          UVEditor.grid = texture.width / UVEditor.getUVWidth();
+        }
         this.layer = texture.selected_layer || null;
+        UVEditor.updateSelectionOutline();
         this.updateTextureCanvas();
-        return;
       }
+      if (this.texture instanceof Texture) last_shown = this.texture;
     };
     track({
       delete() {
         vue.updateTexture = originalUpdateTexture;
       }
     });
+    function getPreferredTexture(current) {
+      if (picked && isPickStillValid(picked)) return picked.texture;
+      picked = null;
+      if (current === 0) {
+        let face_texture = getFirstFaceTexture();
+        if (face_texture) return face_texture;
+      }
+      let nothing_selected = !UVEditor.getMappableElements().length && !TextureMesh.selected.length;
+      if (!(current instanceof Texture) && nothing_selected && last_shown && Texture.all.includes(last_shown)) {
+        return last_shown;
+      }
+      return current instanceof Texture ? current : null;
+    }
+    function getFirstFaceTexture() {
+      for (let element of UVEditor.getMappableElements()) {
+        let selected2 = UVEditor.getSelectedFaces(element).map((key) => element.faces[key]);
+        let texture = [...selected2, ...Object.values(element.faces)].map((face) => face.getTexture()).find((tex) => tex instanceof Texture);
+        if (texture) return texture;
+      }
+    }
+    function isPickStillValid(pick) {
+      let selection = Outliner.selected;
+      return Modes.paint && Texture.all.includes(pick.texture) && selection.length == pick.elements.length && selection.every((el) => pick.elements.includes(el));
+    }
   }
 
   // src/attachments/texture.ts

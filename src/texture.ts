@@ -5,6 +5,9 @@ import { AttachmentCollection } from "./attachments";
 import { track } from "./cleanup";
 import { isHytaleFormat } from "./formats";
 
+// Texture picked in the texture list, with the element selection at that moment
+type TexturePick = {texture: Texture, elements: OutlinerElement[]};
+
 export function updateUVSize(texture: Texture) {
     let size = [texture.width, texture.display_height];
     let frames = texture.frameCount;
@@ -26,50 +29,87 @@ export function setupTextureHandling() {
     })
     track(setting);
 
+    // UV editor texture the user picked in the texture list, kept while the element selection stays the same
+    let picked: TexturePick | null = null;
+    // Last texture the UV editor showed, kept when the selection is cleared
+    let last_shown: Texture | null = null;
+
     // Auto-set selected texture: for grouped textures update the collection, otherwise set as default
     let handler = Blockbench.on('select_texture', (arg) => {
         if (!isHytaleFormat()) return;
-        if (setting.value == false) return;
-
         let texture = arg.texture as Texture;
-        let texture_group = texture.getGroup() as TextureGroup;
-        if (texture_group) {
-            let collection = Collection.all.find(c => c.name == texture_group.name) as AttachmentCollection;
-            if (collection) {
-                collection.texture = texture.uuid;
-                Canvas.updateAllFaces(texture);
+        if (Modes.paint) picked = {texture, elements: Outliner.selected.slice()};
+
+        if (setting.value) {
+            let texture_group = texture.getGroup() as TextureGroup;
+            if (texture_group) {
+                let collection = Collection.all.find(c => c.name == texture_group.name) as AttachmentCollection;
+                if (collection) {
+                    collection.texture = texture.uuid;
+                    Canvas.updateAllFaces(texture);
+                }
+            } else {
+                texture.setAsDefaultTexture();
             }
-        } else {
-            texture.setAsDefaultTexture();
         }
         UVEditor.vue.updateTexture();
     });
     track(handler);
 
-    // Blockbench falls back to a disabled (null) face and hides the UV texture: use the first face that has one
+    // Blockbench shows the selected element's texture: with attachments it ignores the texture list, can land on a disabled (null) face, and blanks on deselect
     let vue: UVEditorVue = UVEditor.vue;
     let originalUpdateTexture = vue.updateTexture;
     vue.updateTexture = function (this: UVEditorVue) {
         originalUpdateTexture.call(this);
-        if (!isHytaleFormat() || this.texture !== 0) return;
+        if (!isHytaleFormat()) return;
 
-        for (let element of UVEditor.getMappableElements() as Cube[]) {
-            let selected: CubeFace[] = UVEditor.getSelectedFaces(element).map((key: CubeFaceDirection) => element.faces[key]);
-            let texture = [...selected, ...Object.values(element.faces)]
-                .map(face => face.getTexture())
-                .find((tex): tex is Texture => tex instanceof Texture);
-            if (!texture) continue;
+        let texture = getPreferredTexture(this.texture);
+        if (texture && texture != this.texture) {
             this.texture = texture;
+            if (!UVEditor.isBoxUV() && UVEditor.auto_grid) {
+                UVEditor.grid = texture.width / UVEditor.getUVWidth();
+            }
             this.layer = texture.selected_layer || null;
+            UVEditor.updateSelectionOutline();
             this.updateTextureCanvas();
-            return;
         }
+        if (this.texture instanceof Texture) last_shown = this.texture;
     };
     track({
         delete() {
             vue.updateTexture = originalUpdateTexture;
         }
     });
+
+    function getPreferredTexture(current: Texture | 0 | null): Texture | null {
+        if (picked && isPickStillValid(picked)) return picked.texture;
+        picked = null;
+
+        if (current === 0) {
+            let face_texture = getFirstFaceTexture();
+            if (face_texture) return face_texture;
+        }
+        let nothing_selected = !UVEditor.getMappableElements().length && !TextureMesh.selected.length;
+        if (!(current instanceof Texture) && nothing_selected && last_shown && Texture.all.includes(last_shown)) {
+            return last_shown;
+        }
+        return current instanceof Texture ? current : null;
+    }
+    // First texture on a selected face, else on any face of the selected elements
+    function getFirstFaceTexture(): Texture | undefined {
+        for (let element of UVEditor.getMappableElements() as Cube[]) {
+            let selected: CubeFace[] = UVEditor.getSelectedFaces(element).map((key: CubeFaceDirection) => element.faces[key]);
+            let texture = [...selected, ...Object.values(element.faces)]
+                .map(face => face.getTexture())
+                .find((tex): tex is Texture => tex instanceof Texture);
+            if (texture) return texture;
+        }
+    }
+    function isPickStillValid(pick: TexturePick): boolean {
+        let selection = Outliner.selected;
+        return Modes.paint && Texture.all.includes(pick.texture)
+            && selection.length == pick.elements.length && selection.every(el => pick.elements.includes(el));
+    }
 
     /*let on_update_select = Blockbench.on('update_texture_selection', (arg) => {
         if (Texture.getDefault()) updateUVSize(Texture.getDefault());

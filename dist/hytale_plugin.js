@@ -9521,6 +9521,236 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/mirror_modeling.ts
+  var AXES = [0, 1, 2];
+  var NO_AXES = { x: false, y: false, z: false };
+  var EPSILON = 0.01;
+  var axesOf = (mask) => AXES.filter((axis) => mask & 1 << axis);
+  var maskWhere = (mask, test) => axesOf(mask).reduce((m, axis) => test(axis) ? m | 1 << axis : m, 0);
+  function subMasks(mask) {
+    let list2 = [];
+    for (let sub = mask; sub; sub = sub - 1 & mask) list2.push(sub);
+    return list2;
+  }
+  var flipPosition = (vector, mask) => vector.map((v, i) => mask & 1 << i ? -v : v);
+  var flipRotation = (rotation, mask) => rotation.map((v, i) => (axesOf(mask).length - (mask >> i & 1)) % 2 ? -v : v);
+  var vectorsMatch = (a, b) => a.every((v, i) => Math.epsilon(v, b[i], EPSILON));
+  function isParentTreeSymmetrical(node, axis) {
+    let parent = node.parent;
+    while (parent instanceof Group) {
+      let { origin, rotation } = parent;
+      if (!Math.epsilon(origin[axis], 0, EPSILON) || AXES.some((a) => a != axis && !Math.epsilon(rotation[a], 0, EPSILON))) return false;
+      parent = parent.parent;
+    }
+    return true;
+  }
+  var getCenteredMask = (cube, mask) => maskWhere(
+    mask,
+    (axis) => AXES.every((a) => a == axis || !Math.roundTo(cube.rotation[a], 3)) && Math.epsilon(cube.to[axis], -cube.from[axis], EPSILON) && isParentTreeSymmetrical(cube, axis)
+  );
+  function findCounterparts(offCenter, find) {
+    let counterparts = /* @__PURE__ */ new Map();
+    for (let mask of subMasks(offCenter)) {
+      let counterpart = find(mask);
+      if (counterpart) counterparts.set(mask, counterpart);
+    }
+    return counterparts;
+  }
+  function findCounterpartCube(cube, mask) {
+    let from = cube.from.map((v, i) => mask & 1 << i ? -cube.to[i] : v);
+    let to = cube.to.map((v, i) => mask & 1 << i ? -cube.from[i] : v);
+    let rotation = flipRotation(cube.rotation, mask);
+    return Cube.all.find((other) => other != cube && vectorsMatch(other.from, from) && vectorsMatch(other.to, to) && vectorsMatch(other.rotation, rotation) && other.getDepth() == cube.getDepth());
+  }
+  function findCounterpartGroup(group, mask) {
+    let origin = flipPosition(group.origin, mask);
+    return Group.all.find((other) => other != group && vectorsMatch(other.origin, origin) && other.getDepth() == group.getDepth());
+  }
+  function getParentMirror(child, mask, aspects) {
+    let parent = child.parent;
+    if (!(parent instanceof Group)) return "root";
+    if (axesOf(mask).every((axis) => isParentTreeSymmetrical(child, axis))) return parent;
+    let grandparent = getParentMirror(parent, mask, aspects);
+    let origin = flipPosition(parent.origin, mask);
+    let rotation = flipRotation(parent.rotation, mask);
+    let siblings = grandparent instanceof Group ? grandparent.children : Outliner.root;
+    let match = siblings.find((node) => node instanceof Group && vectorsMatch(node.origin, origin) && vectorsMatch(node.rotation, rotation));
+    if (match) return match;
+    let mirror = new Group(parent);
+    for (let axis of axesOf(mask)) flipNameOnAxis(mirror, axis, void 0, void 0);
+    mirror.origin.V3_set(origin);
+    mirror.rotation.V3_set(rotation);
+    mirror.isOpen = parent.isOpen;
+    mirror.createUniqueName();
+    mirror.addTo(grandparent).init();
+    MirrorModeling.insertGroupIntoUndo(mirror, aspects);
+    return mirror;
+  }
+  function updateParentChain(child, counterpart, mask, aspects) {
+    let parent = child.parent;
+    let mirrorParent = counterpart.parent;
+    if (parent == mirrorParent || !(parent instanceof Group) || !(mirrorParent instanceof Group)) return;
+    let before = mirrorParent.getSaveCopy();
+    mirrorParent.origin.V3_set(flipPosition(parent.origin, mask));
+    mirrorParent.rotation.V3_set(flipRotation(parent.rotation, mask));
+    MirrorModeling.insertGroupIntoUndo(mirrorParent, aspects, before);
+    updateParentChain(parent, mirrorParent, mask, aspects);
+  }
+  function updateCounterpart(original, mask, existing, aspects) {
+    let before = existing?.getUndoCopy(aspects);
+    let counterpart = existing ?? new Cube(original).addTo(getParentMirror(original, mask, aspects)).init();
+    existing?.extend(original);
+    for (let axis of axesOf(mask)) counterpart.flip(axis, 0);
+    if (existing) {
+      existing.extend({ name: before.name });
+      if (!BarItems.mirror_modeling.tool_config.options.mirror_uv) MirrorModeling.element_types.cube.maintainUV?.(existing, before);
+      updateParentChain(original, existing, mask, aspects);
+    }
+    MirrorModeling.insertElementIntoUndo(counterpart, aspects, before);
+    counterpart.preview_controller.updateAll(counterpart);
+  }
+  function setupMirrorModeling() {
+    let toggle = BarItems.mirror_modeling;
+    let config = toggle.tool_config;
+    let originalForm = config.form_config;
+    let originalOnFormChange = config.onFormChange;
+    let { enabled: _, ...otherFields } = originalForm;
+    config.form_config = {
+      enabled: { type: "checkbox", label: "menu.mirror_painting.enabled", condition: () => !isHytaleFormat() },
+      axis: {
+        type: "inline_multi_select",
+        label: "Axis",
+        description: "Mirror edits across every selected axis. Selecting any axis turns mirror modeling on.",
+        options: { x: "X", y: "Y", z: "Z" },
+        value: { ...NO_AXES },
+        condition: () => isHytaleFormat()
+      },
+      ...otherFields
+    };
+    config.options.axis = { ...NO_AXES };
+    config.delete();
+    let lastAxes = { x: true, y: false, z: false };
+    const getAxes = () => config.options.axis;
+    const anyAxis = (axes) => Object.values(axes).some(Boolean);
+    config.onFormChange = (result) => {
+      if (isHytaleFormat()) {
+        let axes = config.options.axis = result.axis;
+        if (anyAxis(axes)) lastAxes = { ...axes };
+        result.enabled = anyAxis(axes);
+        config.form?.setValues({ enabled: result.enabled }, false);
+      }
+      originalOnFormChange?.call(config, result);
+    };
+    function syncAxes() {
+      if (!isHytaleFormat() || toggle.value == anyAxis(getAxes())) return;
+      config.changeOptions({ axis: toggle.value ? { ...lastAxes } : { ...NO_AXES } });
+    }
+    syncAxes();
+    function getActiveMask() {
+      let axes = anyAxis(getAxes()) ? getAxes() : lastAxes;
+      return maskWhere(7, (axis) => axes["xyz"[axis]]);
+    }
+    let cubeCache = /* @__PURE__ */ new Map();
+    let groupCache = /* @__PURE__ */ new Map();
+    function onInitEdit({ aspects }) {
+      let mask = getActiveMask();
+      let editSide = AXES.map((axis) => Math.sign(Transformer.position.getComponent(axis)) || 1);
+      cubeCache.clear();
+      groupCache.clear();
+      if (aspects.elements && aspects.mirror_modeling != false) {
+        MirrorModeling.outliner_snapshot = aspects.outliner ? null : Outliner.toJSON();
+        for (const cube of aspects.elements) {
+          if (!(cube instanceof Cube) || !cube.allow_mirror_modeling) continue;
+          let offCenter = mask & ~getCenteredMask(cube, mask);
+          let center = cube.getWorldCenter();
+          cubeCache.set(cube, {
+            // How many of the mirror axes the cube sits on the edited side of
+            rank: axesOf(offCenter).filter((axis) => Math.sign(center.getComponent(axis)) == editSide[axis]).length,
+            counterparts: findCounterparts(offCenter, (sub) => findCounterpartCube(cube, sub))
+          });
+        }
+      }
+      for (const group of aspects.groups ?? (aspects.group ? [aspects.group] : [])) {
+        let offCenter = maskWhere(mask, (axis) => !Math.epsilon(group.origin[axis], 0, EPSILON));
+        groupCache.set(group, findCounterparts(offCenter, (sub) => findCounterpartGroup(group, sub)));
+      }
+    }
+    function onFinishEdit({ aspects }) {
+      let mask = getActiveMask();
+      if (aspects.elements && aspects.mirror_modeling != false) {
+        aspects.elements = aspects.elements.slice();
+        for (const cube of aspects.elements.slice()) {
+          if (!(cube instanceof Cube) || !cube.allow_mirror_modeling || cube.locked) continue;
+          const cached = cubeCache.get(cube);
+          if (cached && [...cached.counterparts.values()].some((other) => (cubeCache.get(other)?.rank ?? -1) > cached.rank)) continue;
+          let offCenter = mask & ~getCenteredMask(cube, mask);
+          for (let sub of subMasks(mask)) {
+            let existing = cached?.counterparts.get(sub);
+            if (existing && !Outliner.elements.includes(existing)) existing = void 0;
+            if (!(sub & ~offCenter)) {
+              updateCounterpart(cube, sub, existing, aspects);
+            } else if (existing) {
+              MirrorModeling.insertElementIntoUndo(existing, aspects, existing.getUndoCopy());
+              Undo.current_save.outliner ??= MirrorModeling.outliner_snapshot;
+              aspects.outliner = true;
+              existing.remove();
+              aspects.elements.remove(existing);
+            }
+          }
+        }
+      }
+      for (let [group, counterparts] of groupCache) {
+        for (let [sub, counterpart] of counterparts) {
+          if (!Group.all.includes(counterpart)) continue;
+          let before = counterpart.getChildlessCopy();
+          before.uuid = counterpart.uuid;
+          counterpart.origin.V3_set(flipPosition(group.origin, sub));
+          counterpart.rotation.V3_set(flipRotation(group.rotation, sub));
+          MirrorModeling.insertGroupIntoUndo(counterpart, aspects, before);
+        }
+      }
+      if (aspects.group || aspects.groups || aspects.outliner) Canvas.updateAllBones();
+    }
+    let events = Blockbench.events;
+    let hidden = false;
+    function restoreToggle() {
+      if (hidden) toggle.value = true;
+      hidden = false;
+    }
+    function runFirst(name, listener) {
+      let wrapped = (arg) => {
+        if (!isHytaleFormat() || !toggle.value) return;
+        hidden = true;
+        toggle.value = false;
+        queueMicrotask(restoreToggle);
+        listener(arg);
+      };
+      (events[name] ??= []).unshift(wrapped);
+      let restore = Blockbench.on(name, restoreToggle);
+      return {
+        delete() {
+          events[name].remove(wrapped);
+          restore.delete();
+        }
+      };
+    }
+    track(
+      runFirst("init_edit", onInitEdit),
+      runFirst("finish_edit", onFinishEdit),
+      toggle.on("change", syncAxes),
+      Blockbench.on("select_project", syncAxes),
+      {
+        delete() {
+          restoreToggle();
+          config.form_config = originalForm;
+          config.onFormChange = originalOnFormChange;
+          delete config.options.axis;
+          config.delete();
+        }
+      }
+    );
+  }
+
   // src/plugin.ts
   BBPlugin.register("hytale_plugin", {
     title: "Hytale Models",
@@ -9573,6 +9803,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupUVFill();
       setupEraserLockAlpha();
       setupBrushConstrain();
+      setupMirrorModeling();
       let panel_setup_listener;
       function showCollectionPanel() {
         const local_storage_key = "hytale_plugin:collection_panel_setup";

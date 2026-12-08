@@ -35,6 +35,7 @@ import { setupEraserLockAlpha } from "./eraser_lock_alpha";
 import { setupUITweaks } from "./ui_tweaks";
 import { setupFirstPerson } from "./first_person";
 import { setupBrushConstrain } from "./brush_constrain";
+import { setupMirrorModeling } from "./mirror_modeling";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -88,6 +89,7 @@ BBPlugin.register('hytale_plugin', {
         setupUVFill();
         setupEraserLockAlpha();
         setupBrushConstrain();
+        setupMirrorModeling();
 
         // Collections panel setting
         let panel_setup_listener: Deletable;

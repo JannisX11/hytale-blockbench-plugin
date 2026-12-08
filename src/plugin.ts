@@ -28,6 +28,7 @@ import { setupPivotSnap } from "./pivot_snap";
 import { setupEraserLockAlpha } from "./eraser_lock_alpha";
 import { setupUITweaks } from "./ui_tweaks";
 import { setupFirstPerson } from "./first_person";
+import { setupMirrorModeling } from "./mirror_modeling";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -74,6 +75,7 @@ BBPlugin.register('hytale_plugin', {
         setupUITweaks();
         setupPivotSnap();
         setupEraserLockAlpha();
+        setupMirrorModeling();
 
         // Collections panel setting
         let panel_setup_listener: Deletable;

@@ -4747,7 +4747,7 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
   // package.json
   var package_default = {
     name: "hytale-blockbench-plugin",
-    version: "0.11.0",
+    version: "0.12.0",
     description: "Create models and animations for Hytale",
     main: "src/plugin.ts",
     type: "module",
@@ -7387,6 +7387,57 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/pivot_gizmo.ts
+  var DOT_RADIUS = 0.07;
+  var ARM_LENGTH = 0.8;
+  var TIPS = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+  function setupPivotGizmo() {
+    const translateGizmo = Transformer.children.find((child) => {
+      let handleGizmos = child.handleGizmos;
+      return handleGizmos && Object.keys(handleGizmos).sort().join() === "X,Y,Z";
+    });
+    if (!translateGizmo) return;
+    let dotGeometry = new THREE.SphereGeometry(DOT_RADIUS, 16, 12);
+    let handles = [];
+    for (let axis of ["X", "Y", "Z"]) {
+      let arrow = translateGizmo.handleGizmos[axis][0][0];
+      let line = translateGizmo.handleGizmos[axis][1]?.[0];
+      if (!(arrow instanceof THREE.Mesh) || !line) continue;
+      let dot = new THREE.Mesh(dotGeometry, arrow.material);
+      dot.name = axis;
+      dot.position.set(...TIPS[axis]).multiplyScalar(ARM_LENGTH);
+      dot.renderOrder = arrow.renderOrder;
+      dot.visible = false;
+      translateGizmo.handles.add(dot);
+      handles.push({ arrow, line, dot });
+    }
+    function update() {
+      let pivot = isHytaleFormat() && Toolbox.selected?.id === "pivot_tool";
+      for (let { arrow, line, dot } of handles) {
+        arrow.visible = !pivot;
+        dot.visible = pivot;
+        line.scale.setScalar(pivot ? ARM_LENGTH : 1);
+      }
+    }
+    let listeners = [
+      ...Tool.all.map((tool) => tool.on("select", update)),
+      Blockbench.on("update_selection", update),
+      Blockbench.on("select_mode", update),
+      Blockbench.on("select_project", update)
+    ];
+    update();
+    track(...listeners, {
+      delete() {
+        for (let { arrow, line, dot } of handles) {
+          translateGizmo.handles.remove(dot);
+          arrow.visible = true;
+          line.scale.setScalar(1);
+        }
+        dotGeometry.dispose();
+      }
+    });
+  }
+
   // src/shortcuts.ts
   function setupShortcuts() {
     const brush_tool = BarItems.brush_tool;
@@ -7506,6 +7557,38 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     track({ delete() {
       document.removeEventListener("keydown", startUVNavigate);
     } });
+    let setting_used = /* @__PURE__ */ new Set();
+    let toggle_pen_pressure = new Toggle("toggle_pen_pressure", {
+      icon: "touch_long",
+      category: "paint",
+      condition: { modes: ["paint"] },
+      name: "Toggle Pen Pressure",
+      description: "Enable or disable Pen Pressure sensitivity",
+      onChange() {
+        if (!toggle_pen_pressure.value) {
+          console.log("none");
+          setting_used.clear();
+          if (settings.brush_opacity_modifier.value == "pressure") {
+            settings.brush_opacity_modifier.set("none");
+            setting_used.add("opacity");
+          }
+          if (settings.brush_size_modifier.value == "pressure") {
+            settings.brush_size_modifier.set("none");
+            setting_used.add("size");
+          }
+        } else {
+          if (setting_used.has("opacity")) {
+            settings.brush_opacity_modifier.set("pressure");
+          }
+          if (setting_used.has("size") || !setting_used.has("opacity")) {
+            settings.brush_size_modifier.set("pressure");
+          }
+        }
+      }
+    });
+    let value = settings.brush_opacity_modifier.value == "pressure" || settings.brush_size_modifier.value == "pressure";
+    toggle_pen_pressure.set(value);
+    track(toggle_pen_pressure);
   }
 
   // src/pivot_snap.ts
@@ -9465,6 +9548,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupPivotControl();
       setupGroupRotation();
       setupRotationGizmo();
+      setupPivotGizmo();
       setupAnimation();
       setupAnimationCodec();
       setupAttachments();

@@ -4,6 +4,7 @@
 import { track } from "./cleanup";
 import { FORMAT_IDS, isHytaleFormat } from "./formats";
 
+
 /** Outliner nodes that carry a transform */
 type TransformElement = OutlinerElement & { origin: ArrayVector3, rotation?: ArrayVector3 };
 type TransformNode = Group | TransformElement;

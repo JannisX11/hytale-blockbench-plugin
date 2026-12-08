@@ -25,6 +25,7 @@ import { setupMirrorFix } from "./mirror_fix";
 import { setupChangeOrientation } from "./change_orientation";
 import { setupGroupRotation } from "./group_rotation";
 import { setupRotationGizmo } from "./rotation_gizmo";
+import { setupPivotGizmo } from "./pivot_gizmo";
 import { setupShortcuts } from "./shortcuts";
 import { setupPivotSnap } from "./pivot_snap";
 import { setupNondestructiveUVMove } from "./nondestructive_uv_move";
@@ -62,6 +63,7 @@ BBPlugin.register('hytale_plugin', {
         setupPivotControl();
         setupGroupRotation();
         setupRotationGizmo();
+        setupPivotGizmo();
         setupAnimation();
         setupAnimationCodec();
         setupAttachments();

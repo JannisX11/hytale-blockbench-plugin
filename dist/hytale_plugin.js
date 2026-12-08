@@ -1245,23 +1245,62 @@
       value: true
     });
     track(setting);
+    let picked = null;
+    let last_shown = null;
     let handler = Blockbench.on("select_texture", (arg) => {
       if (!isHytaleFormat()) return;
-      if (setting.value == false) return;
       let texture = arg.texture;
-      let texture_group = texture.getGroup();
-      if (texture_group) {
-        let collection = Collection.all.find((c) => c.name == texture_group.name);
-        if (collection) {
-          collection.texture = texture.uuid;
-          Canvas.updateAllFaces(texture);
+      if (Modes.paint) picked = { texture, elements: Outliner.selected.slice() };
+      if (setting.value) {
+        let texture_group = texture.getGroup();
+        if (texture_group) {
+          let collection = Collection.all.find((c) => c.name == texture_group.name);
+          if (collection) {
+            collection.texture = texture.uuid;
+            Canvas.updateAllFaces(texture);
+          }
+        } else {
+          texture.setAsDefaultTexture();
         }
-      } else {
-        texture.setAsDefaultTexture();
       }
       UVEditor.vue.updateTexture();
     });
     track(handler);
+    let vue = UVEditor.vue;
+    let originalUpdateTexture = vue.updateTexture;
+    vue.updateTexture = function() {
+      originalUpdateTexture.call(this);
+      if (!isHytaleFormat()) return;
+      let texture = getPreferredTexture(this.texture);
+      if (texture && texture != this.texture) {
+        this.texture = texture;
+        if (!UVEditor.isBoxUV() && UVEditor.auto_grid) {
+          UVEditor.grid = texture.width / UVEditor.getUVWidth();
+        }
+        this.layer = texture.selected_layer || null;
+        UVEditor.updateSelectionOutline();
+        this.updateTextureCanvas();
+      }
+      if (this.texture instanceof Texture) last_shown = this.texture;
+    };
+    track({
+      delete() {
+        vue.updateTexture = originalUpdateTexture;
+      }
+    });
+    function getPreferredTexture(current) {
+      if (picked && isPickStillValid(picked)) return picked.texture;
+      picked = null;
+      let nothing_selected = !UVEditor.getMappableElements().length && !TextureMesh.selected.length;
+      if (!(current instanceof Texture) && nothing_selected && last_shown && Texture.all.includes(last_shown)) {
+        return last_shown;
+      }
+      return current instanceof Texture ? current : null;
+    }
+    function isPickStillValid(pick) {
+      let selection = Outliner.selected;
+      return Modes.paint && Texture.all.includes(pick.texture) && selection.length == pick.elements.length && selection.every((el) => pick.elements.includes(el));
+    }
   }
 
   // src/attachment_texture.ts

@@ -6,6 +6,7 @@ import { setupAttachments } from "./attachments";
 import { setupAnimation } from "./animations";
 import { cleanup, track } from "./cleanup";
 import { setupElements } from "./element";
+import { setupQuadConversion } from "./quad_conversion";
 import { setupUVCycling } from "./uv_cycling";
 import { setupChecks } from "./validation";
 import Package from './../package.json'
@@ -50,6 +51,7 @@ BBPlugin.register('hytale_plugin', {
 
         setupFormats();
         setupElements();
+        setupQuadConversion();
         setupPivotControl();
         setupAnimation();
         setupAnimationCodec();

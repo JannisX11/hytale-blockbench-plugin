@@ -4894,6 +4894,48 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
     track(shared_paste);
   }
 
+  // src/texture_paste.ts
+  function getViewCenterOffset(texture, width, height) {
+    let viewport = UVEditor.vue.$refs.viewport;
+    let uv_frame = UVEditor.vue.$refs.frame;
+    if (!viewport?.clientWidth || !uv_frame) return;
+    let view_rect = viewport.getBoundingClientRect();
+    let frame_rect = uv_frame.getBoundingClientRect();
+    let pixel_size = UVEditor.inner_width / texture.width;
+    let center_x = (view_rect.left + viewport.clientLeft + viewport.clientWidth / 2 - frame_rect.left) / pixel_size;
+    let center_y = (view_rect.top + viewport.clientTop + viewport.clientHeight / 2 - frame_rect.top) / pixel_size;
+    return [
+      Math.clamp(Math.round(center_x - width / 2), 0, texture.width - width),
+      Math.clamp(Math.round(center_y - height / 2), 0, texture.display_height - height) + (texture.currentFrame || 0) * texture.display_height
+    ];
+  }
+  function setupTexturePaste() {
+    let center_on = null;
+    let shared_paste = SharedActions.add("paste", {
+      subject: "image_content_view_center",
+      condition: () => Prop.active_panel == "uv" && Modes.paint && UVEditor.texture && isHytaleFormat(),
+      priority: 3,
+      run(event) {
+        let in_place = !!event && BarItems.paste.keybind.additionalModifierTriggered(event, "multiple");
+        center_on = in_place ? null : UVEditor.texture;
+        SharedActions.runSpecific("paste", "image_content_photoshop", event) || SharedActions.runSpecific("paste", "image_content", event);
+      }
+    });
+    let finish_listener = Blockbench.on("finish_edit", ({ message }) => {
+      if (message != "Paste into texture" || !center_on) return;
+      let texture = center_on;
+      center_on = null;
+      let layer = texture.selected_layer;
+      if (!(layer instanceof TextureLayer) || !layer.in_limbo) return;
+      let offset = getViewCenterOffset(texture, layer.width, layer.height);
+      if (!offset) return;
+      layer.offset[0] = offset[0];
+      layer.offset[1] = offset[1];
+      texture.updateLayerChanges();
+    });
+    track(shared_paste, finish_listener);
+  }
+
   // src/pivot_marker.ts
   var ThickLineAxisHelper = class ThickLineAxisHelper2 extends THREE.LineSegments {
     constructor(size = 1) {
@@ -9869,6 +9911,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupOutlinerFilter();
       setupChecks();
       setupPhotoshopTools();
+      setupTexturePaste();
       setupUVCycling();
       setupUVSelect();
       setupTextureHandling();

@@ -12,6 +12,7 @@ import { setupChecks } from "./validation";
 import Package from './../package.json'
 import { FORMAT_IDS, setupFormats } from "./formats";
 import { setupPhotoshopTools } from "./photoshop_copy_paste";
+import { setupTexturePaste } from "./texture_paste";
 import { CustomPivotMarker, GroupPivotIndicator } from "./pivot_marker"
 import { setupOutlinerFilter } from "./outliner_filter";
 import { setupTextureHandling, updateUVSize } from "./texture";
@@ -72,6 +73,7 @@ BBPlugin.register('hytale_plugin', {
         setupOutlinerFilter();
         setupChecks();
         setupPhotoshopTools();
+        setupTexturePaste();
         setupUVCycling();
         setupUVSelect();
         setupTextureHandling();

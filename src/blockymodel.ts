@@ -341,71 +341,21 @@ export function setupBlockymodelCodec(): Codec {
 					if (node.shape.type == 'quad') direction = 'front';
 
 
-					let flip_x = false;
-					let flip_y = false;
-					let uv_x = Math.min(face.uv[0], face.uv[2]);
-					let uv_y = Math.min(face.uv[1], face.uv[3]);
-					enum UVAxis {X, Y}
-					function flipMinMax(axis: UVAxis) {
-						if (axis == UVAxis.X) {
-							flip_x = !flip_x;
-							if (flip_x) {
-								uv_x = Math.max(face.uv[0], face.uv[2]);
-							} else {
-								uv_x = Math.min(face.uv[0], face.uv[2]);
-							}
-						} else {
-							flip_y = !flip_y;
-							if (flip_y) {
-								uv_y = Math.max(face.uv[1], face.uv[3]);
-							} else {
-								uv_y = Math.min(face.uv[1], face.uv[3]);
-							}
-						}
-					}
-
-					let mirror_x = false;
-					let mirror_y = false;
-					if (face.uv[0] > face.uv[2]) {
-						mirror_x = true;
-						flipMinMax(UVAxis.X);
-					}
-					if (face.uv[1] > face.uv[3]) {
-						mirror_y = true;
-						flipMinMax(UVAxis.Y);
-					}
-
-					let uv_rot: IUvRot = 0;
-
-					switch (face.rotation) {
-						case 90: {
-							uv_rot = 270;
-							if ((mirror_x || mirror_y) && !(mirror_x && mirror_y)) {
-								uv_rot = 90;
-							}
-							flipMinMax(UVAxis.Y);
-							break;
-						}
-						case 180: {
-							uv_rot = 180;
-							flipMinMax(UVAxis.Y);
-							flipMinMax(UVAxis.X);
-							break;
-						}
-						case 270: {
-							uv_rot = 90;
-							if ((mirror_x || mirror_y) && !(mirror_x && mirror_y)) {
-								uv_rot = 270;
-							}
-							flipMinMax(UVAxis.X);
-							break;
-						}
+					// Exact inverse of the parse below, so every angle and mirror pair round-trips unchanged
+					let [u1, v1, u2, v2] = face.uv;
+					let rotation = face.rotation as IUvRot;
+					let offset: ArrayVector2, mirror_x: boolean, mirror_y: boolean;
+					switch (rotation) {
+						case 90: offset = [u1, v2]; mirror_x = v1 < v2; mirror_y = u1 < u2; break;
+						case 180: offset = [u2, v2]; mirror_x = u1 > u2; mirror_y = v1 > v2; break;
+						case 270: offset = [u2, v1]; mirror_x = v1 < v2; mirror_y = u1 < u2; break;
+						default: rotation = 0; offset = [u1, v1]; mirror_x = u1 > u2; mirror_y = v1 > v2; break;
 					}
 
 					let layout_face: IUvFace = {
-						offset: new oneLiner({x: Math.round(uv_x), y: Math.round(uv_y)}) as any,
-						mirror: new oneLiner({x: mirror_x, y: mirror_y}) as any,
-						angle: uv_rot,
+						offset: new oneLiner({x: Math.round(offset[0]), y: Math.round(offset[1])}) as IUvFace["offset"],
+						mirror: new oneLiner({x: mirror_x, y: mirror_y}) as IUvFace["mirror"],
+						angle: rotation,
 					};
 					if ("uv_lock" in face && face.uv_lock) {
 						layout_face.lockUVs = true;

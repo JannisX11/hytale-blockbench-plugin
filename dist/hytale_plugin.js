@@ -2279,75 +2279,40 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
             down: "bottom"
           };
           for (let fkey in cube.faces) {
-            let flipMinMax = function(axis) {
-              if (axis == 0 /* X */) {
-                flip_x = !flip_x;
-                if (flip_x) {
-                  uv_x = Math.max(face.uv[0], face.uv[2]);
-                } else {
-                  uv_x = Math.min(face.uv[0], face.uv[2]);
-                }
-              } else {
-                flip_y = !flip_y;
-                if (flip_y) {
-                  uv_y = Math.max(face.uv[1], face.uv[3]);
-                } else {
-                  uv_y = Math.min(face.uv[1], face.uv[3]);
-                }
-              }
-            };
             let face = cube.faces[fkey];
             if (face.texture == null) continue;
             let direction = BBToHytaleDirection[fkey];
             if (node.shape.type == "quad") direction = "front";
-            let flip_x = false;
-            let flip_y = false;
-            let uv_x = Math.min(face.uv[0], face.uv[2]);
-            let uv_y = Math.min(face.uv[1], face.uv[3]);
-            let UVAxis;
-            ((UVAxis2) => {
-              UVAxis2[UVAxis2["X"] = 0] = "X";
-              UVAxis2[UVAxis2["Y"] = 1] = "Y";
-            })(UVAxis || (UVAxis = {}));
-            let mirror_x = false;
-            let mirror_y = false;
-            if (face.uv[0] > face.uv[2]) {
-              mirror_x = true;
-              flipMinMax(0 /* X */);
-            }
-            if (face.uv[1] > face.uv[3]) {
-              mirror_y = true;
-              flipMinMax(1 /* Y */);
-            }
-            let uv_rot = 0;
-            switch (face.rotation) {
-              case 90: {
-                uv_rot = 270;
-                if ((mirror_x || mirror_y) && !(mirror_x && mirror_y)) {
-                  uv_rot = 90;
-                }
-                flipMinMax(1 /* Y */);
+            let [u1, v1, u2, v2] = face.uv;
+            let rotation = face.rotation;
+            let offset2, mirror_x, mirror_y;
+            switch (rotation) {
+              case 90:
+                offset2 = [u1, v2];
+                mirror_x = v1 < v2;
+                mirror_y = u1 < u2;
                 break;
-              }
-              case 180: {
-                uv_rot = 180;
-                flipMinMax(1 /* Y */);
-                flipMinMax(0 /* X */);
+              case 180:
+                offset2 = [u2, v2];
+                mirror_x = u1 > u2;
+                mirror_y = v1 > v2;
                 break;
-              }
-              case 270: {
-                uv_rot = 90;
-                if ((mirror_x || mirror_y) && !(mirror_x && mirror_y)) {
-                  uv_rot = 270;
-                }
-                flipMinMax(0 /* X */);
+              case 270:
+                offset2 = [u2, v1];
+                mirror_x = v1 < v2;
+                mirror_y = u1 < u2;
                 break;
-              }
+              default:
+                rotation = 0;
+                offset2 = [u1, v1];
+                mirror_x = u1 > u2;
+                mirror_y = v1 > v2;
+                break;
             }
             let layout_face = {
-              offset: new oneLiner({ x: Math.round(uv_x), y: Math.round(uv_y) }),
+              offset: new oneLiner({ x: Math.round(offset2[0]), y: Math.round(offset2[1]) }),
               mirror: new oneLiner({ x: mirror_x, y: mirror_y }),
-              angle: uv_rot
+              angle: rotation
             };
             if ("uv_lock" in face && face.uv_lock) {
               layout_face.lockUVs = true;

@@ -4,9 +4,12 @@
 import { track } from "./cleanup";
 import { FORMAT_IDS, isHytaleFormat } from "./formats";
 import { applyUVGroupRotation, captureUVGroupRotation, UVGroupRotation } from "./uv_group_rotation";
+import { getUVSiblings } from "./uv_link_variants";
 
 interface LinkedSession {
     texture: Texture;
+    // Texture whose faces define the layout; differs from texture for linked variants
+    source: Texture;
     originalCanvas: HTMLCanvasElement;
     originalUVs: Map<string, number[]>;
     faceLayerMap: Map<string, TextureLayer>;
@@ -14,6 +17,8 @@ interface LinkedSession {
 }
 
 let activeSession: LinkedSession | null = null;
+// Sessions of the variants that follow the active texture's layout
+let linkedSessions: LinkedSession[] = [];
 let insideUndoRedo = false;
 
 interface LayerSnapshot {
@@ -21,7 +26,7 @@ interface LayerSnapshot {
 }
 
 let layerRotationState: {
-    snapshots: Map<string, LayerSnapshot>;
+    snapshots: Map<LinkedSession, Map<string, LayerSnapshot>>;
     originalRotations: Map<string, number>;
 } | null = null;
 
@@ -38,9 +43,19 @@ function shouldUseLinkedMode(): boolean {
 
 function getPixelFactors(texture: Texture): [number, number] {
     return [
-        texture.width / UVEditor.getUVWidth(),
-        texture.height / UVEditor.getUVHeight()
+        texture.width / texture.getUVWidth(),
+        texture.height / texture.getUVHeight()
     ];
+}
+
+function allSessions(): LinkedSession[] {
+    return activeSession ? [activeSession, ...linkedSessions] : [];
+}
+
+// Variants to carry along: those of the running session, or the texture's UV siblings for a new one
+function getLinkedTextures(texture: Texture): Texture[] {
+    if (activeSession?.texture === texture) return linkedSessions.map(s => s.texture);
+    return getUVSiblings(texture);
 }
 
 function faceKey(cubeUuid: string, fkey: string): string {
@@ -92,7 +107,7 @@ function snapshotCanvas(texture: Texture): HTMLCanvasElement {
     return canvas;
 }
 
-function rebuildSessionFromLayers(texture: Texture): LinkedSession {
+function sessionFromLayers(texture: Texture, source: Texture): LinkedSession {
     let layers = (texture as any).layers as TextureLayer[];
     let baseLayer = layers[0];
 
@@ -109,25 +124,20 @@ function rebuildSessionFromLayers(texture: Texture): LinkedSession {
         }
     }
 
-    activeSession = {
+    return {
         texture,
+        source,
         originalCanvas,
-        originalUVs: captureUVs(texture),
+        originalUVs: captureUVs(source),
         faceLayerMap,
         baseLayer,
     };
-    return activeSession;
 }
 
-function ensureSession(texture: Texture, elements: OutlinerElement[]): LinkedSession {
-    if (activeSession && activeSession.texture === texture) return activeSession;
-    if (activeSession && activeSession.texture !== texture) {
-        bakeSession();
-    }
-
+function newSession(texture: Texture, source: Texture): LinkedSession {
     // Layers already active (e.g. after redo) — rebuild session from existing layers
     if ((texture as any).layers_enabled) {
-        return rebuildSessionFromLayers(texture);
+        return sessionFromLayers(texture, source);
     }
 
     let originalCanvas = snapshotCanvas(texture);
@@ -135,14 +145,34 @@ function ensureSession(texture: Texture, elements: OutlinerElement[]): LinkedSes
     (texture as any).activateLayers(false);
     let baseLayer = (texture as any).layers[0] as TextureLayer;
 
-    activeSession = {
+    return {
         texture,
+        source,
         originalCanvas,
-        originalUVs: captureUVs(texture),
+        originalUVs: captureUVs(source),
         faceLayerMap: new Map(),
         baseLayer,
     };
+}
+
+function ensureSession(texture: Texture, linked: Texture[]): LinkedSession {
+    if (activeSession && activeSession.texture === texture) return activeSession;
+    if (activeSession && activeSession.texture !== texture) {
+        bakeSession();
+    }
+    activeSession = newSession(texture, texture);
+    linkedSessions = linked.map(t => newSession(t, texture));
     return activeSession;
+}
+
+// Hands the session to a linked variant when it becomes the displayed texture, keeping every layer
+function switchSessionTo(texture: Texture): boolean {
+    let next = linkedSessions.find(s => s.texture === texture);
+    if (!activeSession || !next) return false;
+    linkedSessions = [activeSession, ...linkedSessions.filter(s => s !== next)];
+    activeSession = next;
+    for (let s of allSessions()) s.source = texture;
+    return true;
 }
 
 function rectsOverlap(
@@ -240,10 +270,10 @@ function ensureFaceLayer(
 
 function createLayersForDraggedFaces(
     session: LinkedSession,
-    elements: OutlinerElement[],
-    texture: Texture
+    elements: OutlinerElement[]
 ) {
-    let [factorX, factorY] = getPixelFactors(texture);
+    let texture = session.source;
+    let [factorX, factorY] = getPixelFactors(session.texture);
 
     // Collect all dragged face keys first for overlap detection
     let draggedKeys = new Set<string>();
@@ -289,8 +319,7 @@ function createLayersForDraggedFaces(
 
 function bringDraggedLayersToTop(
     session: LinkedSession,
-    elements: OutlinerElement[],
-    texture: Texture
+    elements: OutlinerElement[]
 ) {
     let draggedLayers: TextureLayer[] = [];
     for (let el of elements) {
@@ -306,7 +335,7 @@ function bringDraggedLayersToTop(
             }
         }
     }
-    let layers = (texture as any).layers as TextureLayer[];
+    let layers = session.texture.layers;
     for (let layer of draggedLayers) {
         let idx = layers.indexOf(layer);
         if (idx > -1) layers.splice(idx, 1);
@@ -316,10 +345,9 @@ function bringDraggedLayersToTop(
 
 function syncLayerOffsets(
     session: LinkedSession,
-    elements: OutlinerElement[],
-    texture: Texture
+    elements: OutlinerElement[]
 ) {
-    let [factorX, factorY] = getPixelFactors(texture);
+    let [factorX, factorY] = getPixelFactors(session.texture);
 
     for (let el of elements) {
         if (!(el instanceof Cube)) continue;
@@ -371,19 +399,21 @@ function flattenTexture(texture: Texture) {
 
 function bakeSession() {
     if (!activeSession) return;
-    let { texture } = activeSession;
+    let textures = allSessions().map(s => s.texture);
 
-    Undo.initEdit({ textures: [texture], bitmap: true });
-    flattenTexture(texture);
+    Undo.initEdit({ textures, bitmap: true });
+    textures.forEach(flattenTexture);
     Undo.finishEdit('Bake linked UV layout');
     activeSession = null;
+    linkedSessions = [];
 }
 
 function teardownSession() {
     if (!activeSession) return;
-    let { texture } = activeSession;
+    let textures = allSessions().map(s => s.texture);
     activeSession = null;
-    flattenTexture(texture);
+    linkedSessions = [];
+    textures.forEach(flattenTexture);
 }
 
 function rotateCanvasByDegrees(source: HTMLCanvasElement, degrees: number): HTMLCanvasElement {
@@ -438,20 +468,25 @@ function captureCurrentRotations(): Map<string, number> {
     return rotations;
 }
 
+function captureAllLayerSnapshots(): Map<LinkedSession, Map<string, LayerSnapshot>> {
+    return new Map(allSessions().map(s => [s, captureLayerSnapshotsForRotation(s)]));
+}
+
 function applyLayerRotations(
-    session: LinkedSession,
-    snapshots: Map<string, LayerSnapshot>,
+    snapshots: Map<LinkedSession, Map<string, LayerSnapshot>>,
     getDegrees: (key: string) => number
 ) {
-    for (let [key, snapshot] of snapshots) {
-        let layer = session.faceLayerMap.get(key);
-        if (!layer) continue;
-        let degrees = getDegrees(key);
-        let rotated = rotateCanvasByDegrees(snapshot.canvas, degrees);
-        layer.setSize(rotated.width, rotated.height);
-        layer.ctx.drawImage(rotated, 0, 0);
+    for (let [session, session_snapshots] of snapshots) {
+        for (let [key, snapshot] of session_snapshots) {
+            let layer = session.faceLayerMap.get(key);
+            if (!layer) continue;
+            let degrees = getDegrees(key);
+            let rotated = rotateCanvasByDegrees(snapshot.canvas, degrees);
+            layer.setSize(rotated.width, rotated.height);
+            layer.ctx.drawImage(rotated, 0, 0);
+        }
+        syncLayerOffsets(session, UVEditor.getMappableElements());
     }
-    syncLayerOffsets(session, UVEditor.getMappableElements(), session.texture);
 }
 
 // Corner-drag rotation for Hytale formats: with UV link the pixels follow, with several faces they turn as a group
@@ -485,19 +520,19 @@ function hytaleRotateFace(this: any, event: MouseEvent | TouchEvent, linked: boo
     let group = captureUVGroupRotation(elements);
     if (group) faceCenter = [...group.center];
 
+    let linked_textures = linked ? getLinkedTextures(texture) : [];
     Undo.initEdit({
         elements,
         uv_only: true,
         bitmap: linked,
-        textures: linked ? [texture] : undefined
+        textures: linked ? [texture, ...linked_textures] : undefined
     });
 
-    let session: LinkedSession | null = null;
-    let snapshots: Map<string, LayerSnapshot> | null = null;
+    let snapshots: Map<LinkedSession, Map<string, LayerSnapshot>> | null = null;
     if (linked) {
-        session = ensureSession(texture, elements);
-        createLayersForDraggedFaces(session, elements, texture);
-        snapshots = captureLayerSnapshotsForRotation(session);
+        ensureSession(texture, linked_textures);
+        allSessions().forEach(s => createLayersForDraggedFaces(s, elements));
+        snapshots = captureAllLayerSnapshots();
     }
 
     let frameOffset = ($ as any)(this.$refs.frame).offset();
@@ -544,8 +579,8 @@ function hytaleRotateFace(this: any, event: MouseEvent | TouchEvent, linked: boo
 
             UVEditor.turnMapping();
             if (group) applyUVGroupRotation(group, cumulativeRotation);
-            if (session && snapshots) {
-                applyLayerRotations(session, snapshots, () => cumulativeRotation);
+            if (snapshots) {
+                applyLayerRotations(snapshots, () => cumulativeRotation);
                 texture.updateLayerChanges(false);
             }
 
@@ -563,7 +598,7 @@ function hytaleRotateFace(this: any, event: MouseEvent | TouchEvent, linked: boo
         (window as any).removeEventListeners(document, 'mouseup touchend', stop);
         scope.helper_lines.x = scope.helper_lines.y = -1;
         if (dragging) {
-            if (session) texture.updateLayerChanges(true);
+            if (snapshots) allSessions().forEach(s => s.texture.updateLayerChanges(true));
             UVEditor.disableAutoUV();
             Undo.finishEdit('Rotate UV');
             setTimeout(() => scope.dragging_uv = false, 10);
@@ -603,11 +638,12 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
     let elements: OutlinerElement[] = UVEditor.getMappableElements();
     let texture = this.texture as Texture;
     if (!texture) return;
+    let linked = getLinkedTextures(texture);
 
     Undo.initEdit({ elements, uv_only: true });
 
     let started = false;
-    let session: LinkedSession;
+    let session: LinkedSession | undefined;
 
     this.drag({
         event,
@@ -621,12 +657,14 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
                     elements,
                     uv_only: true,
                     bitmap: true,
-                    textures: [texture]
+                    textures: [texture, ...linked]
                 });
 
-                session = ensureSession(texture, elements);
-                createLayersForDraggedFaces(session, elements, texture);
-                bringDraggedLayersToTop(session, elements, texture);
+                session = ensureSession(texture, linked);
+                for (let s of allSessions()) {
+                    createLayersForDraggedFaces(s, elements);
+                    bringDraggedLayersToTop(s, elements);
+                }
             }
 
             // Clamping (cube-only, no mesh support needed)
@@ -676,7 +714,7 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
 
             // Sync layer positions to new UV coords
             if (session) {
-                syncLayerOffsets(session, elements, texture);
+                allSessions().forEach(s => syncLayerOffsets(s, elements));
                 (texture as any).updateLayerChanges(false);
             }
 
@@ -685,7 +723,7 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
         onEnd: () => {
             UVEditor.disableAutoUV();
             if (session) {
-                (texture as any).updateLayerChanges(true);
+                allSessions().forEach(s => s.texture.updateLayerChanges(true));
             }
             Canvas.updateView({ elements, element_aspects: { uv: true } });
             Undo.finishEdit('Move UV');
@@ -714,18 +752,23 @@ function moveFaceLayer(direction: 1 | -1) {
     if (!activeSession) return;
     let key = getSelectedFaceKey();
     if (!key) return;
-    let layer = activeSession.faceLayerMap.get(key);
-    if (!layer) return;
+    let face_key = key;
+    let sessions = allSessions().filter(s => {
+        let layer = s.faceLayerMap.get(face_key);
+        let layers = s.texture.layers;
+        let targetIdx = layer ? layers.indexOf(layer) + direction : -1;
+        // Don't swap with the base layer (index 0)
+        return targetIdx >= 1 && targetIdx < layers.length;
+    });
+    if (!sessions.length) return;
 
-    let layers = (activeSession.texture as any).layers as TextureLayer[];
-    let idx = layers.indexOf(layer);
-    let targetIdx = idx + direction;
-    // Don't swap with the base layer (index 0)
-    if (targetIdx < 1 || targetIdx >= layers.length) return;
-
-    Undo.initEdit({ textures: [activeSession.texture], bitmap: true });
-    [layers[idx], layers[targetIdx]] = [layers[targetIdx], layers[idx]];
-    (activeSession.texture as any).updateLayerChanges(true);
+    Undo.initEdit({ textures: sessions.map(s => s.texture), bitmap: true });
+    for (let s of sessions) {
+        let layers = s.texture.layers;
+        let idx = layers.indexOf(s.faceLayerMap.get(face_key)!);
+        [layers[idx], layers[idx + direction]] = [layers[idx + direction], layers[idx]];
+        s.texture.updateLayerChanges(true);
+    }
     Undo.finishEdit('Reorder UV face layer');
 }
 
@@ -781,14 +824,16 @@ export function setupNondestructiveUVMove() {
                 let texture = (UVEditor as any).vue?.texture as Texture;
                 if (!texture) return originalOnBefore?.apply(this, args);
 
+                let linked = getLinkedTextures(texture);
                 originalOnBefore?.apply(this, args);
+                linked.forEach(t => Undo.current_save?.addTexture(t));
 
                 let elements = UVEditor.getMappableElements();
-                let session = ensureSession(texture, elements);
-                createLayersForDraggedFaces(session, elements, texture);
+                ensureSession(texture, linked);
+                allSessions().forEach(s => createLayersForDraggedFaces(s, elements));
 
                 layerRotationState = {
-                    snapshots: captureLayerSnapshotsForRotation(session),
+                    snapshots: captureAllLayerSnapshots(),
                     originalRotations: captureCurrentRotations(),
                 };
                 (UVEditor as any)._originalPixels = null;
@@ -800,7 +845,7 @@ export function setupNondestructiveUVMove() {
         rotationSlider.onAfter = function (...args: any[]) {
             sliderGroupState = null;
             if (layerRotationState && activeSession) {
-                (activeSession.texture as any).updateLayerChanges(true);
+                allSessions().forEach(s => s.texture.updateLayerChanges(true));
                 layerRotationState = null;
             }
             return originalOnAfter?.apply(this, args);
@@ -822,7 +867,7 @@ export function setupNondestructiveUVMove() {
             UVEditor.loadData();
         }
         if (layerRotationState && activeSession) {
-            applyLayerRotations(activeSession, layerRotationState.snapshots, key => {
+            applyLayerRotations(layerRotationState.snapshots, key => {
                 let origRot = layerRotationState!.originalRotations.get(key) || 0;
                 return (value - origRot + 360) % 360;
             });
@@ -841,7 +886,7 @@ export function setupNondestructiveUVMove() {
         icon: 'layers_clear',
         category: 'uv',
         condition: { formats: FORMAT_IDS, modes: ['edit'] },
-        click: () => bakeSession()
+        click: () => bakeAll()
     });
     track(bakeAction);
     (Toolbars as any).uv_editor?.add(bakeAction, 2);
@@ -871,6 +916,7 @@ export function setupNondestructiveUVMove() {
     function onUndoRedo() {
         insideUndoRedo = true;
         activeSession = null;
+        linkedSessions = [];
         insideUndoRedo = false;
     }
     let undoListener = Blockbench.on('undo' as any, onUndoRedo);
@@ -879,13 +925,15 @@ export function setupNondestructiveUVMove() {
     let redoListener = Blockbench.on('redo' as any, onUndoRedo);
     track(redoListener);
 
-    function bakeOrphanedLayers() {
-        Texture.all.forEach(tex => {
-            if ((tex as any).layers_enabled && (!activeSession || activeSession.texture !== tex)) {
-                rebuildSessionFromLayers(tex);
-                bakeSession();
-            }
-        });
+    // Bakes every layered texture, with or without a session, as one undo step
+    function bakeAll() {
+        activeSession = null;
+        linkedSessions = [];
+        let textures = Texture.all.filter(tex => tex.layers_enabled);
+        if (!textures.length) return;
+        Undo.initEdit({ textures, bitmap: true });
+        textures.forEach(flattenTexture);
+        Undo.finishEdit('Bake linked UV layout');
     }
 
     // Auto-bake on texture switch (skip during undo/redo)
@@ -894,10 +942,12 @@ export function setupNondestructiveUVMove() {
         if (unwatchTexture) unwatchTexture();
         let vueInst = (UVEditor as any).vue;
         if (vueInst?.$watch) {
-            unwatchTexture = vueInst.$watch('texture', () => {
+            unwatchTexture = vueInst.$watch('texture', (texture: Texture | undefined) => {
                 if (insideUndoRedo) return;
-                if (activeSession) bakeSession();
-                bakeOrphanedLayers();
+                if (texture && switchSessionTo(texture)) return;
+                // Other textures keep their layers; the next edit on them rebuilds their session
+                activeSession = null;
+                linkedSessions = [];
             });
         }
     }
@@ -911,8 +961,7 @@ export function setupNondestructiveUVMove() {
     // Auto-bake on mode switch (skip during undo/redo)
     let modeListener = Blockbench.on('select_mode', () => {
         if (insideUndoRedo) return;
-        if (activeSession) bakeSession();
-        bakeOrphanedLayers();
+        bakeAll();
     });
     track(modeListener);
 

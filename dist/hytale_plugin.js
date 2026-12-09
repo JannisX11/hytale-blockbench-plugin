@@ -67,21 +67,21 @@
     texture.uv_height = size[1];
   }
   function setupTextureHandling() {
-    let setting2 = new Setting("preview_selected_texture", {
+    let setting3 = new Setting("preview_selected_texture", {
       name: "Preview Selected Texture",
       description: "When selecting a texture in a Hytale format, preview the texture on the model instantly",
       category: "preview",
       type: "toggle",
       value: true
     });
-    track(setting2);
+    track(setting3);
     let picked = null;
     let last_shown = null;
     let handler = Blockbench.on("select_texture", (arg) => {
       if (!isHytaleFormat()) return;
       let texture = arg.texture;
       if (Modes.paint) picked = { texture, elements: Outliner.selected.slice() };
-      if (setting2.value) {
+      if (setting3.value) {
         let texture_group = texture.getGroup();
         if (texture_group) {
           let collection = Collection.all.find((c) => c.name == texture_group.name);
@@ -757,7 +757,7 @@
         Collection.menu.removeAction("set_collection_color");
       }
     });
-    let setting2 = new Setting("minimal_attachment_coloring", {
+    let setting3 = new Setting("minimal_attachment_coloring", {
       name: "Subtle Attachment Colors",
       category: "edit",
       description: "Colored attachments will only show a thin line indicator in the outliner instead of a full row highlight.",
@@ -768,8 +768,8 @@
         applyCollectionColors();
       }
     });
-    minimalColoring = setting2.value;
-    track(setting2);
+    minimalColoring = setting3.value;
+    track(setting3);
     let style = Blockbench.addCSS(`
 		.${SCOPE_CLASS} {
 			--color-scope: transparent !important;
@@ -3023,7 +3023,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         }
       }
     });
-    let setting2 = new Setting("hytale_duplicate_bone_names", {
+    let setting3 = new Setting("hytale_duplicate_bone_names", {
       name: "Duplicate Bone Names",
       category: "edit",
       description: "Allow creating duplicate groups names in Hytale formats. Multiple groups with the same name can be used to apply animations to multiple nodes at once.",
@@ -3031,13 +3031,13 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
       value: false
     });
     let override = Group.addBehaviorOverride({
-      condition: () => isHytaleFormat() && setting2.value == true,
+      condition: () => isHytaleFormat() && setting3.value == true,
       priority: 2,
       behavior: {
         unique_name: false
       }
     });
-    track(override, setting2);
+    track(override, setting3);
   }
 
   // src/blockyanim.ts
@@ -3301,14 +3301,14 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         BarItems.export_animation_file.condition = original_condition;
       }
     });
-    let setting2 = new Setting("auto_load_hytale_animations", {
+    let setting3 = new Setting("auto_load_hytale_animations", {
       name: "Auto-load Hytale Animations",
       description: "Automatically load blockyanim files when opening a Hytale model",
       category: "edit",
       type: "toggle",
       value: true
     });
-    track(setting2);
+    track(setting3);
   }
 
   // src/attachments/create.ts
@@ -4762,17 +4762,17 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
 
   // src/photoshop_copy_paste.ts
   function setupPhotoshopTools() {
-    let setting2 = new Setting("copy_paste_magenta_alpha", {
+    let setting3 = new Setting("copy_paste_magenta_alpha", {
       name: "Copy-Paste with Magenta Alpha",
       description: "Copy image selections with magenta background and remove magenta when pasting to help transfer transparency to Photoshop",
       type: "toggle",
       category: "paint",
       value: false
     });
-    track(setting2);
+    track(setting3);
     let shared_copy = SharedActions.add("copy", {
       subject: "image_content_photoshop",
-      condition: () => Prop.active_panel == "uv" && Modes.paint && UVEditor.texture && FORMAT_IDS.includes(Format.id) && setting2.value == true,
+      condition: () => Prop.active_panel == "uv" && Modes.paint && UVEditor.texture && FORMAT_IDS.includes(Format.id) && setting3.value == true,
       priority: 2,
       run(event, cut) {
         let texture = UVEditor.texture;
@@ -4831,7 +4831,7 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
     track(shared_copy);
     let shared_paste = SharedActions.add("paste", {
       subject: "image_content_photoshop",
-      condition: () => Prop.active_panel == "uv" && Modes.paint && UVEditor.texture && FORMAT_IDS.includes(Format.id) && setting2.value == true,
+      condition: () => Prop.active_panel == "uv" && Modes.paint && UVEditor.texture && FORMAT_IDS.includes(Format.id) && setting3.value == true,
       priority: 2,
       run(event) {
         let texture = UVEditor.texture;
@@ -5344,7 +5344,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   function setupUVOutline() {
     const style = Blockbench.addCSS(UV_OUTLINE_CSS);
     track(style);
-    const setting2 = new Setting("uv_outline_only", {
+    const setting3 = new Setting("uv_outline_only", {
       name: "UV Outline Only",
       description: "Show only outlines for UV faces instead of filled overlays",
       category: "edit",
@@ -5353,7 +5353,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         document.body.classList.toggle("hytale-uv-outline-only", value);
       }
     });
-    track(setting2);
+    track(setting3);
     const selectProjectListener = Blockbench.on("select_project", updateHytaleFormatClass);
     track(selectProjectListener);
     document.body.classList.toggle("hytale-uv-outline-only", settings.uv_outline_only?.value ?? true);
@@ -8159,8 +8159,86 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     for (let cube of cubes) cube.preview_controller.updateUV(cube);
   }
 
+  // src/uv_link_variants.ts
+  var setting2;
+  function getUVSiblings(texture) {
+    if (!setting2?.value || !isHytaleFormat()) return [];
+    let attachment_groups = new Set(
+      TextureGroup.all.filter((tg) => Collection.all.some((c) => c.name == tg.name)).map((tg) => tg.uuid)
+    );
+    let group = attachment_groups.has(texture.group) ? texture.group : null;
+    return Texture.all.filter((t) => {
+      if (t == texture || t.error || t.getUVWidth() != texture.getUVWidth()) return false;
+      return group ? t.group == group : !attachment_groups.has(t.group);
+    });
+  }
+  function mirrorOnSibling(edit, sibling) {
+    let factor_x = sibling.width / sibling.getUVWidth();
+    let factor_y = sibling.height / sibling.getUVHeight();
+    let ctx = sibling.ctx;
+    for (let { face, uv } of edit.faces) {
+      let flip_x = Math.sign(face.uv[2] - face.uv[0]) * Math.sign(uv[2] - uv[0]) < 0;
+      let flip_y = Math.sign(face.uv[3] - face.uv[1]) * Math.sign(uv[3] - uv[1]) < 0;
+      if (!flip_x && !flip_y) continue;
+      let x = Math.floor(Math.min(uv[0], uv[2]) * factor_x);
+      let y = Math.floor(Math.min(uv[1], uv[3]) * factor_y);
+      let w = Math.ceil(Math.abs(uv[2] - uv[0]) * factor_x) || 1;
+      let h = Math.ceil(Math.abs(uv[3] - uv[1]) * factor_y) || 1;
+      let region = document.createElement("canvas");
+      region.width = w;
+      region.height = h;
+      region.getContext("2d").drawImage(sibling.canvas, x, y, w, h, 0, 0, w, h);
+      ctx.save();
+      ctx.clearRect(x, y, w, h);
+      if (flip_x) ctx.setTransform(-1, 0, 0, 1, 2 * x + w, 0);
+      else ctx.setTransform(1, 0, 0, -1, 0, 2 * y + h);
+      ctx.drawImage(region, x, y);
+      ctx.restore();
+    }
+    sibling.updateChangesAfterEdit();
+  }
+  function setupUVLinkVariants() {
+    setting2 = new Setting("hytale_link_uv_all_textures", {
+      name: "Move All Textures with UV",
+      description: "In Hytale formats, Move Texture with UV also moves the pixels of every other texture that shares the UV layout: all model textures, or all textures of the same attachment",
+      category: "edit",
+      type: "toggle",
+      value: true
+    });
+    track(setting2);
+    let pending = null;
+    let on_init = Blockbench.on("init_edit", ({ aspects, save }) => {
+      pending = null;
+      if (!Modes.edit || !aspects.bitmap || !aspects.uv_only || !BarItems.move_texture_with_uv.value) return;
+      let texture = UVEditor.texture;
+      if (!texture || !aspects.textures?.includes(texture)) return;
+      let faces = [];
+      for (let element of aspects.elements ?? []) {
+        if (!(element instanceof Cube)) continue;
+        for (let key in element.faces) {
+          let face = element.faces[key];
+          if (face.texture === null || face.getTexture() !== texture) continue;
+          faces.push({ face, uv: face.uv.slice() });
+        }
+      }
+      let siblings = getUVSiblings(texture);
+      if (!faces.length || !siblings.length) return;
+      siblings.forEach((sibling) => save.addTexture(sibling));
+      pending = { save, siblings, faces };
+    });
+    track(on_init);
+    let on_finish = Blockbench.on("finish_edit", ({ message }) => {
+      let edit = pending;
+      pending = null;
+      if (!edit || message != "Mirror UV" || Undo.current_save !== edit.save) return;
+      edit.siblings.forEach((sibling) => mirrorOnSibling(edit, sibling));
+    });
+    track(on_finish);
+  }
+
   // src/nondestructive_uv_move.ts
   var activeSession = null;
+  var linkedSessions = [];
   var insideUndoRedo = false;
   var layerRotationState = null;
   var sliderGroupState = null;
@@ -8169,9 +8247,16 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   }
   function getPixelFactors(texture) {
     return [
-      texture.width / UVEditor.getUVWidth(),
-      texture.height / UVEditor.getUVHeight()
+      texture.width / texture.getUVWidth(),
+      texture.height / texture.getUVHeight()
     ];
+  }
+  function allSessions() {
+    return activeSession ? [activeSession, ...linkedSessions] : [];
+  }
+  function getLinkedTextures(texture) {
+    if (activeSession?.texture === texture) return linkedSessions.map((s) => s.texture);
+    return getUVSiblings(texture);
   }
   function faceKey(cubeUuid, fkey) {
     return `${cubeUuid}:${fkey}`;
@@ -8217,7 +8302,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     canvas.getContext("2d").drawImage(texture.canvas, 0, 0);
     return canvas;
   }
-  function rebuildSessionFromLayers(texture) {
+  function sessionFromLayers(texture, source) {
     let layers = texture.layers;
     let baseLayer = layers[0];
     texture.updateLayerChanges(false);
@@ -8229,34 +8314,47 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         faceLayerMap.set(layer.name, layer);
       }
     }
-    activeSession = {
+    return {
       texture,
+      source,
       originalCanvas,
-      originalUVs: captureUVs(texture),
+      originalUVs: captureUVs(source),
       faceLayerMap,
       baseLayer
     };
-    return activeSession;
   }
-  function ensureSession(texture, elements) {
-    if (activeSession && activeSession.texture === texture) return activeSession;
-    if (activeSession && activeSession.texture !== texture) {
-      bakeSession();
-    }
+  function newSession(texture, source) {
     if (texture.layers_enabled) {
-      return rebuildSessionFromLayers(texture);
+      return sessionFromLayers(texture, source);
     }
     let originalCanvas = snapshotCanvas(texture);
     texture.activateLayers(false);
     let baseLayer = texture.layers[0];
-    activeSession = {
+    return {
       texture,
+      source,
       originalCanvas,
-      originalUVs: captureUVs(texture),
+      originalUVs: captureUVs(source),
       faceLayerMap: /* @__PURE__ */ new Map(),
       baseLayer
     };
+  }
+  function ensureSession(texture, linked) {
+    if (activeSession && activeSession.texture === texture) return activeSession;
+    if (activeSession && activeSession.texture !== texture) {
+      bakeSession();
+    }
+    activeSession = newSession(texture, texture);
+    linkedSessions = linked.map((t) => newSession(t, texture));
     return activeSession;
+  }
+  function switchSessionTo(texture) {
+    let next = linkedSessions.find((s) => s.texture === texture);
+    if (!activeSession || !next) return false;
+    linkedSessions = [activeSession, ...linkedSessions.filter((s) => s !== next)];
+    activeSession = next;
+    for (let s of allSessions()) s.source = texture;
+    return true;
   }
   function rectsOverlap(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
@@ -8333,8 +8431,9 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     layer.addForEditing();
     session.faceLayerMap.set(layerKey, layer);
   }
-  function createLayersForDraggedFaces(session, elements, texture) {
-    let [factorX, factorY] = getPixelFactors(texture);
+  function createLayersForDraggedFaces(session, elements) {
+    let texture = session.source;
+    let [factorX, factorY] = getPixelFactors(session.texture);
     let draggedKeys = /* @__PURE__ */ new Set();
     for (let el of elements) {
       if (!(el instanceof Cube)) continue;
@@ -8371,7 +8470,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       }
     }
   }
-  function bringDraggedLayersToTop(session, elements, texture) {
+  function bringDraggedLayersToTop(session, elements) {
     let draggedLayers = [];
     for (let el of elements) {
       if (!(el instanceof Cube)) continue;
@@ -8386,15 +8485,15 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         }
       }
     }
-    let layers = texture.layers;
+    let layers = session.texture.layers;
     for (let layer of draggedLayers) {
       let idx = layers.indexOf(layer);
       if (idx > -1) layers.splice(idx, 1);
     }
     layers.push(...draggedLayers);
   }
-  function syncLayerOffsets(session, elements, texture) {
-    let [factorX, factorY] = getPixelFactors(texture);
+  function syncLayerOffsets(session, elements) {
+    let [factorX, factorY] = getPixelFactors(session.texture);
     for (let el of elements) {
       if (!(el instanceof Cube)) continue;
       if (el.box_uv) {
@@ -8437,17 +8536,19 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   }
   function bakeSession() {
     if (!activeSession) return;
-    let { texture } = activeSession;
-    Undo.initEdit({ textures: [texture], bitmap: true });
-    flattenTexture(texture);
+    let textures = allSessions().map((s) => s.texture);
+    Undo.initEdit({ textures, bitmap: true });
+    textures.forEach(flattenTexture);
     Undo.finishEdit("Bake linked UV layout");
     activeSession = null;
+    linkedSessions = [];
   }
   function teardownSession() {
     if (!activeSession) return;
-    let { texture } = activeSession;
+    let textures = allSessions().map((s) => s.texture);
     activeSession = null;
-    flattenTexture(texture);
+    linkedSessions = [];
+    textures.forEach(flattenTexture);
   }
   function rotateCanvasByDegrees(source, degrees) {
     let norm = (degrees % 360 + 360) % 360;
@@ -8498,16 +8599,21 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     }
     return rotations;
   }
-  function applyLayerRotations(session, snapshots, getDegrees) {
-    for (let [key, snapshot] of snapshots) {
-      let layer = session.faceLayerMap.get(key);
-      if (!layer) continue;
-      let degrees = getDegrees(key);
-      let rotated = rotateCanvasByDegrees(snapshot.canvas, degrees);
-      layer.setSize(rotated.width, rotated.height);
-      layer.ctx.drawImage(rotated, 0, 0);
+  function captureAllLayerSnapshots() {
+    return new Map(allSessions().map((s) => [s, captureLayerSnapshotsForRotation(s)]));
+  }
+  function applyLayerRotations(snapshots, getDegrees) {
+    for (let [session, session_snapshots] of snapshots) {
+      for (let [key, snapshot] of session_snapshots) {
+        let layer = session.faceLayerMap.get(key);
+        if (!layer) continue;
+        let degrees = getDegrees(key);
+        let rotated = rotateCanvasByDegrees(snapshot.canvas, degrees);
+        layer.setSize(rotated.width, rotated.height);
+        layer.ctx.drawImage(rotated, 0, 0);
+      }
+      syncLayerOffsets(session, UVEditor.getMappableElements());
     }
-    syncLayerOffsets(session, UVEditor.getMappableElements(), session.texture);
   }
   function hytaleRotateFace(event, linked) {
     let me = event;
@@ -8535,18 +8641,18 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     faceCenter[1] /= points;
     let group = captureUVGroupRotation(elements);
     if (group) faceCenter = [...group.center];
+    let linked_textures = linked ? getLinkedTextures(texture) : [];
     Undo.initEdit({
       elements,
       uv_only: true,
       bitmap: linked,
-      textures: linked ? [texture] : void 0
+      textures: linked ? [texture, ...linked_textures] : void 0
     });
-    let session = null;
     let snapshots = null;
     if (linked) {
-      session = ensureSession(texture, elements);
-      createLayersForDraggedFaces(session, elements, texture);
-      snapshots = captureLayerSnapshotsForRotation(session);
+      ensureSession(texture, linked_textures);
+      allSessions().forEach((s) => createLayersForDraggedFaces(s, elements));
+      snapshots = captureAllLayerSnapshots();
     }
     let frameOffset = $(this.$refs.frame).offset();
     let pixelSize = UVEditor.getUVPixelSize();
@@ -8587,8 +8693,8 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         }
         UVEditor.turnMapping();
         if (group) applyUVGroupRotation(group, cumulativeRotation);
-        if (session && snapshots) {
-          applyLayerRotations(session, snapshots, () => cumulativeRotation);
+        if (snapshots) {
+          applyLayerRotations(snapshots, () => cumulativeRotation);
           texture.updateLayerChanges(false);
         }
         lastAngle = angle;
@@ -8604,7 +8710,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       window.removeEventListeners(document, "mouseup touchend", stop);
       scope.helper_lines.x = scope.helper_lines.y = -1;
       if (dragging) {
-        if (session) texture.updateLayerChanges(true);
+        if (snapshots) allSessions().forEach((s) => s.texture.updateLayerChanges(true));
         UVEditor.disableAutoUV();
         Undo.finishEdit("Rotate UV");
         setTimeout(() => scope.dragging_uv = false, 10);
@@ -8637,6 +8743,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     let elements = UVEditor.getMappableElements();
     let texture = this.texture;
     if (!texture) return;
+    let linked = getLinkedTextures(texture);
     Undo.initEdit({ elements, uv_only: true });
     let started = false;
     let session;
@@ -8650,11 +8757,13 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
             elements,
             uv_only: true,
             bitmap: true,
-            textures: [texture]
+            textures: [texture, ...linked]
           });
-          session = ensureSession(texture, elements);
-          createLayersForDraggedFaces(session, elements, texture);
-          bringDraggedLayersToTop(session, elements, texture);
+          session = ensureSession(texture, linked);
+          for (let s of allSessions()) {
+            createLayersForDraggedFaces(s, elements);
+            bringDraggedLayersToTop(s, elements);
+          }
         }
         elements.forEach((el) => {
           if (el.box_uv) {
@@ -8698,7 +8807,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
           }
         });
         if (session) {
-          syncLayerOffsets(session, elements, texture);
+          allSessions().forEach((s) => syncLayerOffsets(s, elements));
           texture.updateLayerChanges(false);
         }
         return [diff_x, diff_y];
@@ -8706,7 +8815,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       onEnd: () => {
         UVEditor.disableAutoUV();
         if (session) {
-          texture.updateLayerChanges(true);
+          allSessions().forEach((s) => s.texture.updateLayerChanges(true));
         }
         Canvas.updateView({ elements, element_aspects: { uv: true } });
         Undo.finishEdit("Move UV");
@@ -8734,15 +8843,21 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     if (!activeSession) return;
     let key = getSelectedFaceKey();
     if (!key) return;
-    let layer = activeSession.faceLayerMap.get(key);
-    if (!layer) return;
-    let layers = activeSession.texture.layers;
-    let idx = layers.indexOf(layer);
-    let targetIdx = idx + direction;
-    if (targetIdx < 1 || targetIdx >= layers.length) return;
-    Undo.initEdit({ textures: [activeSession.texture], bitmap: true });
-    [layers[idx], layers[targetIdx]] = [layers[targetIdx], layers[idx]];
-    activeSession.texture.updateLayerChanges(true);
+    let face_key = key;
+    let sessions = allSessions().filter((s) => {
+      let layer = s.faceLayerMap.get(face_key);
+      let layers = s.texture.layers;
+      let targetIdx = layer ? layers.indexOf(layer) + direction : -1;
+      return targetIdx >= 1 && targetIdx < layers.length;
+    });
+    if (!sessions.length) return;
+    Undo.initEdit({ textures: sessions.map((s) => s.texture), bitmap: true });
+    for (let s of sessions) {
+      let layers = s.texture.layers;
+      let idx = layers.indexOf(s.faceLayerMap.get(face_key));
+      [layers[idx], layers[idx + direction]] = [layers[idx + direction], layers[idx]];
+      s.texture.updateLayerChanges(true);
+    }
     Undo.finishEdit("Reorder UV face layer");
   }
   function setupNondestructiveUVMove() {
@@ -8786,12 +8901,14 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         if (shouldUseLinkedMode()) {
           let texture = UVEditor.vue?.texture;
           if (!texture) return originalOnBefore?.apply(this, args);
+          let linked = getLinkedTextures(texture);
           originalOnBefore?.apply(this, args);
+          linked.forEach((t) => Undo.current_save?.addTexture(t));
           let elements = UVEditor.getMappableElements();
-          let session = ensureSession(texture, elements);
-          createLayersForDraggedFaces(session, elements, texture);
+          ensureSession(texture, linked);
+          allSessions().forEach((s) => createLayersForDraggedFaces(s, elements));
           layerRotationState = {
-            snapshots: captureLayerSnapshotsForRotation(session),
+            snapshots: captureAllLayerSnapshots(),
             originalRotations: captureCurrentRotations()
           };
           UVEditor._originalPixels = null;
@@ -8802,7 +8919,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       rotationSlider.onAfter = function(...args) {
         sliderGroupState = null;
         if (layerRotationState && activeSession) {
-          activeSession.texture.updateLayerChanges(true);
+          allSessions().forEach((s) => s.texture.updateLayerChanges(true));
           layerRotationState = null;
         }
         return originalOnAfter?.apply(this, args);
@@ -8822,7 +8939,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         UVEditor.loadData();
       }
       if (layerRotationState && activeSession) {
-        applyLayerRotations(activeSession, layerRotationState.snapshots, (key) => {
+        applyLayerRotations(layerRotationState.snapshots, (key) => {
           let origRot = layerRotationState.originalRotations.get(key) || 0;
           return (value - origRot + 360) % 360;
         });
@@ -8839,7 +8956,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       icon: "layers_clear",
       category: "uv",
       condition: { formats: FORMAT_IDS, modes: ["edit"] },
-      click: () => bakeSession()
+      click: () => bakeAll()
     });
     track(bakeAction);
     Toolbars.uv_editor?.add(bakeAction, 2);
@@ -8864,29 +8981,32 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     function onUndoRedo() {
       insideUndoRedo = true;
       activeSession = null;
+      linkedSessions = [];
       insideUndoRedo = false;
     }
     let undoListener = Blockbench.on("undo", onUndoRedo);
     track(undoListener);
     let redoListener = Blockbench.on("redo", onUndoRedo);
     track(redoListener);
-    function bakeOrphanedLayers() {
-      Texture.all.forEach((tex) => {
-        if (tex.layers_enabled && (!activeSession || activeSession.texture !== tex)) {
-          rebuildSessionFromLayers(tex);
-          bakeSession();
-        }
-      });
+    function bakeAll() {
+      activeSession = null;
+      linkedSessions = [];
+      let textures = Texture.all.filter((tex) => tex.layers_enabled);
+      if (!textures.length) return;
+      Undo.initEdit({ textures, bitmap: true });
+      textures.forEach(flattenTexture);
+      Undo.finishEdit("Bake linked UV layout");
     }
     let unwatchTexture = null;
     function setupTextureWatcher() {
       if (unwatchTexture) unwatchTexture();
       let vueInst = UVEditor.vue;
       if (vueInst?.$watch) {
-        unwatchTexture = vueInst.$watch("texture", () => {
+        unwatchTexture = vueInst.$watch("texture", (texture) => {
           if (insideUndoRedo) return;
-          if (activeSession) bakeSession();
-          bakeOrphanedLayers();
+          if (texture && switchSessionTo(texture)) return;
+          activeSession = null;
+          linkedSessions = [];
         });
       }
     }
@@ -8898,8 +9018,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
     let modeListener = Blockbench.on("select_mode", () => {
       if (insideUndoRedo) return;
-      if (activeSession) bakeSession();
-      bakeOrphanedLayers();
+      bakeAll();
     });
     track(modeListener);
     track({
@@ -9029,14 +9148,14 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
 
   // src/ui_tweaks.ts
   function setupUITweaks() {
-    let setting2 = new Setting("hytale_sync_sidebar_width", {
+    let setting3 = new Setting("hytale_sync_sidebar_width", {
       name: "Sync Sidebar Width",
       description: "Sync the width of the sidebars and size of some panels between Edit and Paint mode",
       category: "interface",
       type: "toggle",
       value: false
     });
-    track(setting2);
+    track(setting3);
     let previous_mode = null;
     let previous_data = null;
     let previous_uv_panel_data = null;
@@ -9046,7 +9165,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       previous_uv_panel_data = Panels.uv.position_data;
     }));
     track(Blockbench.on("select_mode", ({ mode }) => {
-      if (!setting2.value) return;
+      if (!setting3.value) return;
       if (!previous_data) return;
       if (mode.id == "edit" && previous_mode == "paint" || mode.id == "paint" && previous_mode == "edit") {
         Object.assign(Interface.getModeData(), previous_data);
@@ -9930,6 +10049,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupEraserLockAlpha();
       setupBrushConstrain();
       setupMirrorModeling();
+      setupUVLinkVariants();
       let panel_setup_listener;
       function showCollectionPanel() {
         const local_storage_key = "hytale_plugin:collection_panel_setup";

@@ -24,6 +24,7 @@ import { setupChangeOrientation } from "./change_orientation";
 import { setupShortcuts } from "./shortcuts";
 import { setupNondestructiveUVMove } from "./nondestructive_uv_move";
 import { setupUVSelect } from "./uv_select";
+import { setupUVLinkVariants } from "./uv_link_variants";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -66,6 +67,7 @@ BBPlugin.register('hytale_plugin', {
         setupUVCanvasResize();
         setupShortcuts();
         setupNondestructiveUVMove();
+        setupUVLinkVariants();
 
         // Collections panel setting
         let panel_setup_listener: Deletable;

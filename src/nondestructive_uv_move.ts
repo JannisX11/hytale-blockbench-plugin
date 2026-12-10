@@ -176,6 +176,26 @@ function getSession(texture: Texture, linked: Texture[]): LinkedSession {
     return activeSession;
 }
 
+/** Texture.activateLayers without its interface refresh, which lays out every panel: refreshLayerPanels does that once the edit ends */
+function enableLayers(texture: Texture) {
+    texture.layers_enabled = true;
+    if (texture.layers.length) return;
+    let layer = new TextureLayer({}, texture);
+    layer.setSize(texture.width, texture.height);
+    layer.ctx.putImageData(texture.ctx.getImageData(0, 0, texture.width, texture.height), 0, 0);
+    layer.addForEditing();
+}
+
+// A shown texture got its layers without the interface refresh
+let layerPanelsStale = false;
+
+function refreshLayerPanels() {
+    if (!layerPanelsStale) return;
+    layerPanelsStale = false;
+    updateInterfacePanels();
+    BARS.updateConditions();
+}
+
 function newSession(texture: Texture, source: Texture): LinkedSession {
     // Layers already active (e.g. after redo) — rebuild session from existing layers
     if ((texture as any).layers_enabled) {
@@ -184,7 +204,8 @@ function newSession(texture: Texture, source: Texture): LinkedSession {
 
     let originalCanvas = snapshotCanvas(texture);
 
-    (texture as any).activateLayers(false);
+    enableLayers(texture);
+    if (texture === source || texture === Texture.selected) layerPanelsStale = true;
     let baseLayer = (texture as any).layers[0] as TextureLayer;
 
     return {
@@ -613,6 +634,31 @@ function hytaleRotateFace(this: any, event: MouseEvent | TouchEvent, group: UVGr
     (window as any).addEventListeners(document, 'mouseup touchend', stop);
 }
 
+// UVs of the dragged faces (box UV cubes by their offset), to put them back for a moment
+type DraggedUVs = [number[], number[]][];
+
+function captureDraggedUVs(elements: OutlinerElement[]): DraggedUVs {
+    let uvs: DraggedUVs = [];
+    for (let el of elements) {
+        if (!(el instanceof Cube)) continue;
+        if (el.box_uv) {
+            uvs.push([el.uv_offset, el.uv_offset.slice()]);
+        } else {
+            for (let fkey of UVEditor.getSelectedFaces(el)) {
+                let face = el.faces[fkey as CubeFaceDirection];
+                if (face) uvs.push([face.uv, face.uv.slice()]);
+            }
+        }
+    }
+    return uvs;
+}
+
+function restoreDraggedUVs(uvs: DraggedUVs) {
+    for (let [target, values] of uvs) {
+        values.forEach((value, i) => target[i] = value);
+    }
+}
+
 function linkedDragFace(this: any, element: any, face_key: string | null, event: MouseEvent | TouchEvent) {
     if ((event as MouseEvent).which == 2 || (event as MouseEvent).which == 3) return;
 
@@ -646,6 +692,7 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
 
     let started = false;
     let session: LinkedSession | undefined;
+    let startUVs: DraggedUVs | undefined;
 
     this.drag({
         event,
@@ -663,10 +710,10 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
                 });
 
                 session = ensureSession(texture, linked);
-                for (let s of allSessions()) {
-                    createLayersForDraggedFaces(s, elements);
-                    bringDraggedLayersToTop(s, elements);
-                }
+                // Variants aren't shown while dragging: their new layers are lifted on release, from where the faces started
+                startUVs = captureDraggedUVs(elements);
+                createLayersForDraggedFaces(session, elements);
+                bringDraggedLayersToTop(session, elements);
             }
 
             // Clamping (cube-only, no mesh support needed)
@@ -725,12 +772,22 @@ function linkedDragFace(this: any, element: any, face_key: string | null, event:
         onEnd: () => {
             UVEditor.disableAutoUV();
             if (session) {
+                if (startUVs && linkedSessions.length) {
+                    let endUVs = captureDraggedUVs(elements);
+                    restoreDraggedUVs(startUVs);
+                    for (let s of linkedSessions) {
+                        createLayersForDraggedFaces(s, elements);
+                        bringDraggedLayersToTop(s, elements);
+                    }
+                    restoreDraggedUVs(endUVs);
+                    linkedSessions.forEach(s => syncLayerOffsets(s, elements));
+                }
                 allSessions().forEach(s => s.texture.updateLayerChanges(true));
             }
             Canvas.updateView({ elements, element_aspects: { uv: true } });
             Undo.finishEdit('Move UV');
         },
-        onAbort: () => {}
+        onAbort: refreshLayerPanels
     });
 }
 
@@ -927,6 +984,7 @@ export function setupNondestructiveUVMove() {
         linkedSessions = [];
         insideUndoRedo = false;
     }
+    track(Blockbench.on('finished_edit', refreshLayerPanels));
     let undoListener = Blockbench.on('undo' as any, onUndoRedo);
     track(undoListener);
 

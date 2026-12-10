@@ -48,7 +48,8 @@ function mirrorOnSibling(edit: LinkedEdit, sibling: Texture) {
         let region = document.createElement('canvas');
         region.width = w;
         region.height = h;
-        region.getContext('2d')!.drawImage(sibling.canvas, x, y, w, h, 0, 0, w, h);
+        // In CPU memory like the texture's canvas, so drawing it back needs no GPU readback
+        region.getContext('2d', { willReadFrequently: true })!.drawImage(sibling.canvas, x, y, w, h, 0, 0, w, h);
         ctx.save();
         ctx.clearRect(x, y, w, h);
         if (flip_x) ctx.setTransform(-1, 0, 0, 1, 2 * x + w, 0);

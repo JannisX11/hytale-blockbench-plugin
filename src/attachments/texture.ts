@@ -110,9 +110,41 @@ export function setupAttachmentTextures() {
 	uvVue._render = function(this: Vue) {
 		return scoped(() => originalRender.call(this));
 	};
+	// Box selection tests every face's texture per pointer move, in handlers onPointerDown registers; run them scoped too. No event covers them
+	type Handler = (event: Event) => void;
+	let scopedHandlers = new WeakMap<Handler, Handler>();
+	let scopeHandler = (handler: Handler): Handler => {
+		let wrapped = scopedHandlers.get(handler);
+		if (!wrapped) {
+			wrapped = event => {
+				// The handlers remove themselves by their own reference
+				let remove = window.removeEventListeners;
+				window.removeEventListeners = (el, events, func, option) => remove(el, events, scopedHandlers.get(func) ?? func, option);
+				try {
+					scoped(() => handler(event));
+				} finally {
+					window.removeEventListeners = remove;
+				}
+			};
+			scopedHandlers.set(handler, wrapped);
+		}
+		return wrapped;
+	};
+	let originalPointerDown = uvVue.onPointerDown;
+	uvVue.onPointerDown = function(this: Vue, event: PointerEvent) {
+		if (!isHytaleFormat()) return originalPointerDown.call(this, event);
+		let add = window.addEventListeners;
+		window.addEventListeners = (el, events, func, option) => add(el, events, scopeHandler(func), option);
+		try {
+			return originalPointerDown.call(this, event);
+		} finally {
+			window.addEventListeners = add;
+		}
+	};
 	track({
 		delete() {
 			uvVue._render = originalRender;
+			uvVue.onPointerDown = originalPointerDown;
 		}
 	});
 

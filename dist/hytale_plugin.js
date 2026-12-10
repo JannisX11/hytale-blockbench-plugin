@@ -1242,6 +1242,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     return roots;
   }
   var scopedRoots;
+  var scopedOwners = /* @__PURE__ */ new Map();
   var scopedHasPlain = false;
   function withOwnershipScope(fn) {
     if (scopedRoots !== void 0) return fn();
@@ -1250,7 +1251,15 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
       return fn();
     } finally {
       scopedRoots = void 0;
+      scopedOwners.clear();
     }
+  }
+  function getScopedRootOwner(node, roots) {
+    if (scopedOwners.has(node)) return scopedOwners.get(node);
+    let parent = node.parent;
+    let owner = roots.get(node.uuid) ?? (parent instanceof OutlinerNode ? getScopedRootOwner(parent, roots) : void 0);
+    scopedOwners.set(node, owner);
+    return owner;
   }
   function getOwningAttachment(node) {
     if (scopedRoots !== void 0) {
@@ -1258,10 +1267,8 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         scopedRoots = getAttachmentRoots();
         scopedHasPlain = Collection.all.some((c) => c.export_codec !== "blockymodel");
       }
-      for (let current = node; current instanceof OutlinerNode; current = current.parent) {
-        let owner2 = scopedRoots.get(current.uuid);
-        if (owner2) return owner2;
-      }
+      let owner2 = getScopedRootOwner(node, scopedRoots);
+      if (owner2) return owner2;
       return node.parent === "root" ? getScopeOwner(node) : void 0;
     }
     let chain = [];
@@ -1526,9 +1533,38 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     uvVue._render = function() {
       return scoped(() => originalRender.call(this));
     };
+    let scopedHandlers = /* @__PURE__ */ new WeakMap();
+    let scopeHandler = (handler) => {
+      let wrapped = scopedHandlers.get(handler);
+      if (!wrapped) {
+        wrapped = (event) => {
+          let remove = window.removeEventListeners;
+          window.removeEventListeners = (el, events, func, option) => remove(el, events, scopedHandlers.get(func) ?? func, option);
+          try {
+            scoped(() => handler(event));
+          } finally {
+            window.removeEventListeners = remove;
+          }
+        };
+        scopedHandlers.set(handler, wrapped);
+      }
+      return wrapped;
+    };
+    let originalPointerDown = uvVue.onPointerDown;
+    uvVue.onPointerDown = function(event) {
+      if (!isHytaleFormat()) return originalPointerDown.call(this, event);
+      let add = window.addEventListeners;
+      window.addEventListeners = (el, events, func, option) => add(el, events, scopeHandler(func), option);
+      try {
+        return originalPointerDown.call(this, event);
+      } finally {
+        window.addEventListeners = add;
+      }
+    };
     track({
       delete() {
         uvVue._render = originalRender;
+        uvVue.onPointerDown = originalPointerDown;
       }
     });
     let isDedupRemove = false;

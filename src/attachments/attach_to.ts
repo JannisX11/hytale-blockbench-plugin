@@ -27,8 +27,9 @@ function getAttachmentRoots(): Map<string, Collection> {
 	return roots;
 }
 
-// Roots and plain collections read once for the call running in withOwnershipScope, dropped when it returns
+// Roots, owners found and plain collections read once for the call running in withOwnershipScope, dropped when it returns
 let scopedRoots: Map<string, Collection> | null | undefined;
+let scopedOwners = new Map<OutlinerNode, Collection | undefined>();
 let scopedHasPlain = false;
 /** Runs a call that looks up many owners and can't change the outliner, such as a render, reading the attachment roots once for it */
 export function withOwnershipScope<T>(fn: () => T): T {
@@ -38,7 +39,17 @@ export function withOwnershipScope<T>(fn: () => T): T {
 		return fn();
 	} finally {
 		scopedRoots = undefined;
+		scopedOwners.clear();
 	}
+}
+
+/** The nearest attachment root at or above a node, remembered per node for the scope */
+function getScopedRootOwner(node: OutlinerNode, roots: Map<string, Collection>): Collection | undefined {
+	if (scopedOwners.has(node)) return scopedOwners.get(node);
+	let parent = node.parent;
+	let owner = roots.get(node.uuid) ?? (parent instanceof OutlinerNode ? getScopedRootOwner(parent, roots) : undefined);
+	scopedOwners.set(node, owner);
+	return owner;
 }
 
 /** The attachment a node belongs to: the nearest attachment root at or above it. Read from the outliner on each call, never stored, so it can't go stale */
@@ -48,10 +59,8 @@ export function getOwningAttachment(node: OutlinerNode): Collection | undefined 
 			scopedRoots = getAttachmentRoots();
 			scopedHasPlain = Collection.all.some(c => c.export_codec !== 'blockymodel');
 		}
-		for (let current: OutlinerNode | 'root' = node; current instanceof OutlinerNode; current = current.parent) {
-			let owner = scopedRoots.get(current.uuid);
-			if (owner) return owner;
-		}
+		let owner = getScopedRootOwner(node, scopedRoots);
+		if (owner) return owner;
 		return node.parent === 'root' ? getScopeOwner(node) : undefined;
 	}
 	let chain: string[] = [];

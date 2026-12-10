@@ -4577,8 +4577,9 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
   function captureAllLayerSnapshots() {
     return new Map(allSessions().map((s) => [s, captureLayerSnapshotsForRotation(s)]));
   }
-  function applyLayerRotations(snapshots, getDegrees) {
+  function applyLayerRotations(snapshots, getDegrees, live = false) {
     for (let [session, session_snapshots] of snapshots) {
+      if (live && session !== activeSession) continue;
       for (let [key, snapshot] of session_snapshots) {
         let layer = session.faceLayerMap.get(key);
         if (!layer) continue;
@@ -4589,6 +4590,10 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       }
       syncLayerOffsets(session, UVEditor.getMappableElements());
     }
+  }
+  function finishLayerRotations(snapshots, getDegrees) {
+    applyLayerRotations(new Map([...snapshots].filter(([session]) => session !== activeSession)), getDegrees);
+    allSessions().forEach((s) => s.texture.updateLayerChanges(true));
   }
   function linkedRotateFace(event) {
     let me = event;
@@ -4662,7 +4667,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
           el.preview_controller.updateUV(el);
         }
         UVEditor.turnMapping();
-        applyLayerRotations(snapshots, () => cumulativeRotation);
+        applyLayerRotations(snapshots, () => cumulativeRotation, true);
         texture.updateLayerChanges(false);
         lastAngle = angle;
         UVEditor.loadData();
@@ -4677,7 +4682,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       window.removeEventListeners(document, "mouseup touchend", stop);
       scope.helper_lines.x = scope.helper_lines.y = -1;
       if (dragging) {
-        allSessions().forEach((s) => s.texture.updateLayerChanges(true));
+        finishLayerRotations(snapshots, () => cumulativeRotation);
         UVEditor.disableAutoUV();
         Undo.finishEdit("Rotate UV");
         setTimeout(() => scope.dragging_uv = false, 10);
@@ -4879,7 +4884,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       };
       rotationSlider.onAfter = function(...args) {
         if (layerRotationState && activeSession) {
-          allSessions().forEach((s) => s.texture.updateLayerChanges(true));
+          finishLayerRotations(layerRotationState.snapshots, getSliderDegrees);
           layerRotationState = null;
         }
         return originalOnAfter?.apply(this, args);
@@ -4894,14 +4899,15 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     UVEditor.rotate = function(...args) {
       originalRotate(...args);
       if (layerRotationState && activeSession) {
-        let value = parseInt(rotationSlider?.get() || "0");
-        applyLayerRotations(layerRotationState.snapshots, (key) => {
-          let origRot = layerRotationState.originalRotations.get(key) || 0;
-          return (value - origRot + 360) % 360;
-        });
+        applyLayerRotations(layerRotationState.snapshots, getSliderDegrees, true);
         activeSession.texture.updateLayerChanges(false);
       }
     };
+    function getSliderDegrees(key) {
+      let value = parseInt(rotationSlider?.get() || "0");
+      let origRot = layerRotationState?.originalRotations.get(key) || 0;
+      return (value - origRot + 360) % 360;
+    }
     track({
       delete() {
         UVEditor.rotate = originalRotate;

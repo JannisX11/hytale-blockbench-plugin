@@ -468,11 +468,14 @@ function captureAllLayerSnapshots(): Map<LinkedSession, Map<string, LayerSnapsho
     return new Map(allSessions().map(s => [s, captureLayerSnapshotsForRotation(s)]));
 }
 
+// While rotating, only the displayed texture's layers are redrawn: the variants aren't shown, so they follow once at the end
 function applyLayerRotations(
     snapshots: Map<LinkedSession, Map<string, LayerSnapshot>>,
-    getDegrees: (key: string) => number
+    getDegrees: (key: string) => number,
+    live = false
 ) {
     for (let [session, session_snapshots] of snapshots) {
+        if (live && session !== activeSession) continue;
         for (let [key, snapshot] of session_snapshots) {
             let layer = session.faceLayerMap.get(key);
             if (!layer) continue;
@@ -483,6 +486,15 @@ function applyLayerRotations(
         }
         syncLayerOffsets(session, UVEditor.getMappableElements());
     }
+}
+
+/** Brings the variants to the rotation's final angle and commits every texture's layers */
+function finishLayerRotations(
+    snapshots: Map<LinkedSession, Map<string, LayerSnapshot>>,
+    getDegrees: (key: string) => number
+) {
+    applyLayerRotations(new Map([...snapshots].filter(([session]) => session !== activeSession)), getDegrees);
+    allSessions().forEach(s => s.texture.updateLayerChanges(true));
 }
 
 function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
@@ -568,7 +580,7 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
             }
 
             UVEditor.turnMapping();
-            applyLayerRotations(snapshots, () => cumulativeRotation);
+            applyLayerRotations(snapshots, () => cumulativeRotation, true);
             (texture as any).updateLayerChanges(false);
 
             lastAngle = angle;
@@ -585,7 +597,7 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
         (window as any).removeEventListeners(document, 'mouseup touchend', stop);
         scope.helper_lines.x = scope.helper_lines.y = -1;
         if (dragging) {
-            allSessions().forEach(s => s.texture.updateLayerChanges(true));
+            finishLayerRotations(snapshots, () => cumulativeRotation);
             UVEditor.disableAutoUV();
             Undo.finishEdit('Rotate UV');
             setTimeout(() => scope.dragging_uv = false, 10);
@@ -822,7 +834,7 @@ export function setupNondestructiveUVMove() {
 
         rotationSlider.onAfter = function (...args: any[]) {
             if (layerRotationState && activeSession) {
-                allSessions().forEach(s => s.texture.updateLayerChanges(true));
+                finishLayerRotations(layerRotationState.snapshots, getSliderDegrees);
                 layerRotationState = null;
             }
             return originalOnAfter?.apply(this, args);
@@ -839,14 +851,16 @@ export function setupNondestructiveUVMove() {
     (UVEditor as any).rotate = function (...args: any[]) {
         originalRotate(...args);
         if (layerRotationState && activeSession) {
-            let value = parseInt(rotationSlider?.get() || '0');
-            applyLayerRotations(layerRotationState.snapshots, key => {
-                let origRot = layerRotationState!.originalRotations.get(key) || 0;
-                return (value - origRot + 360) % 360;
-            });
+            applyLayerRotations(layerRotationState.snapshots, getSliderDegrees, true);
             (activeSession.texture as any).updateLayerChanges(false);
         }
     };
+    // How far the slider turned a face from where it started
+    function getSliderDegrees(key: string): number {
+        let value = parseInt(rotationSlider?.get() || '0');
+        let origRot = layerRotationState?.originalRotations.get(key) || 0;
+        return (value - origRot + 360) % 360;
+    }
     track({
         delete() {
             (UVEditor as any).rotate = originalRotate;

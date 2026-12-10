@@ -10,7 +10,6 @@ interface LinkedSession {
     // Texture whose faces define the layout; differs from texture for linked variants
     source: Texture;
     originalCanvas: HTMLCanvasElement;
-    originalUVs: Map<string, number[]>;
     faceLayerMap: Map<string, TextureLayer>;
     baseLayer: TextureLayer;
 }
@@ -78,23 +77,6 @@ function getBoxUVPixelRect(cube: Cube, factorX: number, factorY: number) {
     return { x, y, w, h };
 }
 
-function captureUVs(texture: Texture): Map<string, number[]> {
-    let originalUVs = new Map<string, number[]>();
-    for (let cube of Cube.all) {
-        if ((cube as any).box_uv) {
-            originalUVs.set(faceKey(cube.uuid, '__box__'), [...cube.uv_offset]);
-        } else {
-            for (let fkey in cube.faces) {
-                let face = cube.faces[fkey as CubeFaceDirection];
-                if (face.texture === null) continue;
-                if ((face as any).getTexture() !== texture) continue;
-                originalUVs.set(faceKey(cube.uuid, fkey), [...face.uv]);
-            }
-        }
-    }
-    return originalUVs;
-}
-
 function snapshotCanvas(texture: Texture): HTMLCanvasElement {
     let canvas = document.createElement('canvas');
     canvas.width = texture.width;
@@ -124,7 +106,6 @@ function sessionFromLayers(texture: Texture, source: Texture): LinkedSession {
         texture,
         source,
         originalCanvas,
-        originalUVs: captureUVs(source),
         faceLayerMap,
         baseLayer,
     };
@@ -145,7 +126,6 @@ function newSession(texture: Texture, source: Texture): LinkedSession {
         texture,
         source,
         originalCanvas,
-        originalUVs: captureUVs(source),
         faceLayerMap: new Map(),
         baseLayer,
     };

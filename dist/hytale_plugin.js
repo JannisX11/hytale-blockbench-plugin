@@ -8744,20 +8744,25 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     ensureSession(texture, linked);
     allSessions().forEach((s) => createLayersForDraggedFaces(s, elements));
     let snapshots = new Map(allSessions().map((s) => [s, captureLayerSnapshotsForRotation(s)]));
-    return { snapshots, keys: getUVGroupFaceKeys(group) };
+    return { snapshots, keys: getUVGroupFaceKeys(group), degrees: 0 };
   }
   function rotateUVGroup(group, layers, degrees) {
     applyUVGroupRotation(group, degrees);
     if (layers) {
-      applyLayerRotations(layers.snapshots, (key) => layers.keys.has(key) ? degrees : 0);
+      layers.degrees = degrees;
+      applyLayerRotations(layers.snapshots, (key) => layers.keys.has(key) ? degrees : 0, true);
       UVEditor.texture?.updateLayerChanges(false);
     }
   }
   function finishLayerRotation(layers) {
-    layers?.snapshots.forEach((_, session) => session.texture.updateLayerChanges(true));
+    if (!layers) return;
+    let variants = new Map([...layers.snapshots].filter(([session]) => session !== activeSession));
+    applyLayerRotations(variants, (key) => layers.keys.has(key) ? layers.degrees : 0);
+    layers.snapshots.forEach((_, session) => session.texture.updateLayerChanges(true));
   }
-  function applyLayerRotations(snapshots, getDegrees) {
+  function applyLayerRotations(snapshots, getDegrees, live = false) {
     for (let [session, session_snapshots] of snapshots) {
+      if (live && session !== activeSession) continue;
       for (let [key, snapshot] of session_snapshots) {
         let layer = session.faceLayerMap.get(key);
         if (!layer) continue;
@@ -9009,6 +9014,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       let originalOnBefore = rotationSlider.onBefore;
       let originalOnAfter = rotationSlider.onAfter;
       let beginSliderRotation = (start, args) => {
+        if (sliderRotation) finishLayerRotation(sliderRotation.layers);
         originalOnBefore?.apply(rotationSlider, args);
         UVEditor._originalPixels = null;
         let group = captureUVGroupRotation();

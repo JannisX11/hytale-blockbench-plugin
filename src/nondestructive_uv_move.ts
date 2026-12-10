@@ -29,6 +29,8 @@ interface LayerSnapshot {
 interface LayerRotation {
     snapshots: Map<LinkedSession, Map<string, LayerSnapshot>>;
     keys: Set<string>;
+    // Angle the faces were last turned to
+    degrees: number;
 }
 
 // Rotation slider in use: faces captured on press, turned by how far the slider moved since then
@@ -512,28 +514,35 @@ function beginLayerRotation(group: UVGroupRotation): LayerRotation | null {
     ensureSession(texture, linked);
     allSessions().forEach(s => createLayersForDraggedFaces(s, elements));
     let snapshots = new Map(allSessions().map(s => [s, captureLayerSnapshotsForRotation(s)]));
-    return { snapshots, keys: getUVGroupFaceKeys(group) };
+    return { snapshots, keys: getUVGroupFaceKeys(group), degrees: 0 };
 }
 
 /** Turns the captured faces, and with UV link their pixels, by `degrees` from where the rotation started */
 function rotateUVGroup(group: UVGroupRotation, layers: LayerRotation | null, degrees: number) {
     applyUVGroupRotation(group, degrees);
     if (layers) {
-        applyLayerRotations(layers.snapshots, key => layers.keys.has(key) ? degrees : 0);
+        layers.degrees = degrees;
+        applyLayerRotations(layers.snapshots, key => layers.keys.has(key) ? degrees : 0, true);
         UVEditor.texture?.updateLayerChanges(false);
     }
 }
 
-/** Commits the rotated layers of every variant */
+/** Brings the variants to the rotation's final angle and commits every texture's layers */
 function finishLayerRotation(layers: LayerRotation | null) {
-    layers?.snapshots.forEach((_, session) => session.texture.updateLayerChanges(true));
+    if (!layers) return;
+    let variants = new Map([...layers.snapshots].filter(([session]) => session !== activeSession));
+    applyLayerRotations(variants, key => layers.keys.has(key) ? layers.degrees : 0);
+    layers.snapshots.forEach((_, session) => session.texture.updateLayerChanges(true));
 }
 
+// While rotating, only the displayed texture's layers are redrawn: the variants aren't shown, so they follow once at the end
 function applyLayerRotations(
     snapshots: Map<LinkedSession, Map<string, LayerSnapshot>>,
-    getDegrees: (key: string) => number
+    getDegrees: (key: string) => number,
+    live = false
 ) {
     for (let [session, session_snapshots] of snapshots) {
+        if (live && session !== activeSession) continue;
         for (let [key, snapshot] of session_snapshots) {
             let layer = session.faceLayerMap.get(key);
             if (!layer) continue;
@@ -830,6 +839,8 @@ export function setupNondestructiveUVMove() {
 
         // Opens the undo edit (with the texture when UV link is on) and captures the faces the slider turns from `start`
         let beginSliderRotation = (start: number, args: any[]) => {
+            // A rotation started without a press may never get onAfter: its variants still need their final angle
+            if (sliderRotation) finishLayerRotation(sliderRotation.layers);
             originalOnBefore?.apply(rotationSlider, args);
             // Pixels follow through layers, not Blockbench's direct texture rotation
             UVEditor._originalPixels = null;

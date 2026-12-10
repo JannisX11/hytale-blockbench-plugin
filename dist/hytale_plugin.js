@@ -1232,7 +1232,38 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
   function getAttachments() {
     return Collection.all.filter((c) => c.export_codec === "blockymodel");
   }
+  function getAttachmentRoots() {
+    let roots = /* @__PURE__ */ new Map();
+    for (let collection of getAttachments()) {
+      for (let uuid of collection.children) {
+        if (!roots.has(uuid)) roots.set(uuid, collection);
+      }
+    }
+    return roots;
+  }
+  var scopedRoots;
+  var scopedHasPlain = false;
+  function withOwnershipScope(fn) {
+    if (scopedRoots !== void 0) return fn();
+    scopedRoots = null;
+    try {
+      return fn();
+    } finally {
+      scopedRoots = void 0;
+    }
+  }
   function getOwningAttachment(node) {
+    if (scopedRoots !== void 0) {
+      if (!scopedRoots) {
+        scopedRoots = getAttachmentRoots();
+        scopedHasPlain = Collection.all.some((c) => c.export_codec !== "blockymodel");
+      }
+      for (let current = node; current instanceof OutlinerNode; current = current.parent) {
+        let owner2 = scopedRoots.get(current.uuid);
+        if (owner2) return owner2;
+      }
+      return node.parent === "root" ? getScopeOwner(node) : void 0;
+    }
     let chain = [];
     for (let current = node; current instanceof OutlinerNode; current = current.parent) {
       chain.push(current.uuid);
@@ -1240,10 +1271,9 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     let owner;
     let nearest = chain.length;
     for (let collection of Collection.all) {
-      if (collection.export_codec !== "blockymodel") continue;
       for (let uuid of collection.children) {
         let level = chain.indexOf(uuid);
-        if (level != -1 && level < nearest) {
+        if (level != -1 && level < nearest && collection.export_codec === "blockymodel") {
           nearest = level;
           owner = collection;
         }
@@ -1258,12 +1288,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     return Collection.all.find((c) => c.export_codec === "blockymodel" && c.scope == node.scope);
   }
   function getAttachmentOwners() {
-    let roots = /* @__PURE__ */ new Map();
-    for (let collection of getAttachments()) {
-      for (let uuid of collection.children) {
-        if (!roots.has(uuid)) roots.set(uuid, collection);
-      }
-    }
+    let roots = getAttachmentRoots();
     let owners = /* @__PURE__ */ new Map();
     let visit = (node, inherited) => {
       let owner = roots.get(node.uuid) ?? inherited;
@@ -1297,7 +1322,11 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
   function findCollectionOf(node) {
     if (!isHytaleFormat()) return Collection.all.find((c) => c.contains(node));
     let owner = getOwningAttachment(node);
-    return Collection.all.find((c) => c.export_codec === "blockymodel" ? c === owner : c.contains(node));
+    if (scopedRoots && !scopedHasPlain) return owner;
+    for (let collection of Collection.all) {
+      if (collection === owner) return collection;
+      if (collection.export_codec !== "blockymodel" && collection.contains(node)) return collection;
+    }
   }
   function getAttachParent(collection) {
     let uuid = collection.attach_to;
@@ -1459,16 +1488,28 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
       condition: { formats: FORMAT_IDS }
     });
     track(textureProperty);
+    let textureMemo;
+    let scoped = (fn) => {
+      if (textureMemo) return fn();
+      textureMemo = /* @__PURE__ */ new Map();
+      try {
+        return withOwnershipScope(fn);
+      } finally {
+        textureMemo = void 0;
+      }
+    };
     let originalGetTexture = CubeFace.prototype.getTexture;
     CubeFace.prototype.getTexture = function(...args) {
       if (isHytaleFormat()) {
         let collection = findCollectionOf(this.cube);
         if (collection && "texture" in collection) {
-          if (collection.texture) {
-            let texture = Texture.all.find((t) => t.uuid == collection.texture);
-            if (texture) return texture;
+          if (!collection.texture) return null;
+          let texture = textureMemo?.get(collection.texture);
+          if (texture === void 0) {
+            texture = Texture.all.find((t) => t.uuid == collection.texture) ?? null;
+            textureMemo?.set(collection.texture, texture);
           }
-          return null;
+          return texture;
         }
         if (this.texture == null) return null;
         return Texture.getDefault();
@@ -1478,6 +1519,16 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     track({
       delete() {
         CubeFace.prototype.getTexture = originalGetTexture;
+      }
+    });
+    let uvVue = UVEditor.vue;
+    let originalRender = uvVue._render;
+    uvVue._render = function() {
+      return scoped(() => originalRender.call(this));
+    };
+    track({
+      delete() {
+        uvVue._render = originalRender;
       }
     });
     let isDedupRemove = false;
@@ -4538,9 +4589,11 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
   var MAX_NODE_COUNT = 255;
   function getNodeCount() {
     let node_count = 0;
+    let owners = getAttachmentOwners();
+    let others = Collection.all.filter((c) => c.export_codec !== "blockymodel");
     for (let group of Group.all) {
       if (group.export == false) return;
-      if (findCollectionOf(group)) continue;
+      if (owners.has(group) || others.some((c) => c.contains(group))) continue;
       node_count++;
       let main_shape = getMainShape(group);
       for (let cube of group.children) {

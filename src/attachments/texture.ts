@@ -5,7 +5,7 @@ import { CustomMenuItem } from "blockbench-types/generated/interface/menu";
 import { track } from "../cleanup";
 import { FORMAT_IDS, isHytaleFormat } from "../formats";
 import { updateUVSize } from "../texture";
-import { findCollectionOf } from "./attach_to";
+import { findCollectionOf, withOwnershipScope } from "./attach_to";
 
 export type AttachmentCollection = Collection & {
 	texture: string;
@@ -67,17 +67,31 @@ export function setupAttachmentTextures() {
 	});
 	track(textureProperty);
 
+	// Textures by uuid for the UV editor render running, dropped when it returns
+	let textureMemo: Map<string, Texture | null> | undefined;
+	let scoped = <T>(fn: () => T): T => {
+		if (textureMemo) return fn();
+		textureMemo = new Map();
+		try {
+			return withOwnershipScope(fn);
+		} finally {
+			textureMemo = undefined;
+		}
+	};
+
 	// Resolve texture per-collection instead of per-face
 	let originalGetTexture = CubeFace.prototype.getTexture;
 	CubeFace.prototype.getTexture = function(...args) {
 		if (isHytaleFormat()) {
 			let collection = findCollectionOf(this.cube) as AttachmentCollection | undefined;
 			if (collection && "texture" in collection) {
-				if (collection.texture) {
-					let texture = Texture.all.find(t => t.uuid == collection.texture);
-					if (texture) return texture;
+				if (!collection.texture) return null;
+				let texture = textureMemo?.get(collection.texture);
+				if (texture === undefined) {
+					texture = Texture.all.find(t => t.uuid == collection.texture) ?? null;
+					textureMemo?.set(collection.texture, texture);
 				}
-				return null;
+				return texture;
 			}
 			if (this.texture == null) return null;
 			return Texture.getDefault();
@@ -87,6 +101,18 @@ export function setupAttachmentTextures() {
 	track({
 		delete() {
 			CubeFace.prototype.getTexture = originalGetTexture;
+		}
+	});
+
+	// The UV editor looks up every face's texture on each render; read ownership once per render. No event covers it
+	let uvVue = UVEditor.vue;
+	let originalRender = uvVue._render;
+	uvVue._render = function(this: Vue) {
+		return scoped(() => originalRender.call(this));
+	};
+	track({
+		delete() {
+			uvVue._render = originalRender;
 		}
 	});
 

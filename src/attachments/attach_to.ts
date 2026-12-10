@@ -16,8 +16,44 @@ type ParentChangeRecord = [string, string];
 function getAttachments(): Collection[] {
 	return Collection.all.filter(c => c.export_codec === 'blockymodel');
 }
+/** Attachment roots by uuid, the first lister winning */
+function getAttachmentRoots(): Map<string, Collection> {
+	let roots = new Map<string, Collection>();
+	for (let collection of getAttachments()) {
+		for (let uuid of collection.children) {
+			if (!roots.has(uuid)) roots.set(uuid, collection);
+		}
+	}
+	return roots;
+}
+
+// Roots and plain collections read once for the call running in withOwnershipScope, dropped when it returns
+let scopedRoots: Map<string, Collection> | null | undefined;
+let scopedHasPlain = false;
+/** Runs a call that looks up many owners and can't change the outliner, such as a render, reading the attachment roots once for it */
+export function withOwnershipScope<T>(fn: () => T): T {
+	if (scopedRoots !== undefined) return fn();
+	scopedRoots = null;
+	try {
+		return fn();
+	} finally {
+		scopedRoots = undefined;
+	}
+}
+
 /** The attachment a node belongs to: the nearest attachment root at or above it. Read from the outliner on each call, never stored, so it can't go stale */
 export function getOwningAttachment(node: OutlinerNode): Collection | undefined {
+	if (scopedRoots !== undefined) {
+		if (!scopedRoots) {
+			scopedRoots = getAttachmentRoots();
+			scopedHasPlain = Collection.all.some(c => c.export_codec !== 'blockymodel');
+		}
+		for (let current: OutlinerNode | 'root' = node; current instanceof OutlinerNode; current = current.parent) {
+			let owner = scopedRoots.get(current.uuid);
+			if (owner) return owner;
+		}
+		return node.parent === 'root' ? getScopeOwner(node) : undefined;
+	}
 	let chain: string[] = [];
 	for (let current: OutlinerNode | 'root' = node; current instanceof OutlinerNode; current = current.parent) {
 		chain.push(current.uuid);
@@ -26,10 +62,10 @@ export function getOwningAttachment(node: OutlinerNode): Collection | undefined 
 	let owner: Collection | undefined;
 	let nearest = chain.length;
 	for (let collection of Collection.all) {
-		if (collection.export_codec !== 'blockymodel') continue;
 		for (let uuid of collection.children) {
 			let level = chain.indexOf(uuid);
-			if (level != -1 && level < nearest) {
+			// Codec read only on a match: collection getters are reactive and this runs per UV face
+			if (level != -1 && level < nearest && collection.export_codec === 'blockymodel') {
 				nearest = level;
 				owner = collection;
 			}
@@ -47,12 +83,7 @@ function getScopeOwner(node: OutlinerNode): Collection | undefined {
 
 /** Every node's owning attachment in one pass down the outliner, for steps that look up many nodes */
 export function getAttachmentOwners(): Map<OutlinerNode, Collection> {
-	let roots = new Map<string, Collection>();
-	for (let collection of getAttachments()) {
-		for (let uuid of collection.children) {
-			if (!roots.has(uuid)) roots.set(uuid, collection);
-		}
-	}
+	let roots = getAttachmentRoots();
 	let owners = new Map<OutlinerNode, Collection>();
 	let visit = (node: OutlinerNode, inherited: Collection | undefined) => {
 		let owner = roots.get(node.uuid) ?? inherited;
@@ -92,7 +123,12 @@ export function getAllChildrenOf(collections: Collection[]): OutlinerNode[] {
 export function findCollectionOf(node: OutlinerNode): Collection | undefined {
 	if (!isHytaleFormat()) return Collection.all.find(c => c.contains(node));
 	let owner = getOwningAttachment(node);
-	return Collection.all.find(c => c.export_codec === 'blockymodel' ? c === owner : c.contains(node));
+	// Without plain collections the first match is the owner
+	if (scopedRoots && !scopedHasPlain) return owner;
+	for (let collection of Collection.all) {
+		if (collection === owner) return collection;
+		if (collection.export_codec !== 'blockymodel' && collection.contains(node)) return collection;
+	}
 }
 
 export function getAttachParent(collection: Collection): Collection | undefined {

@@ -4220,22 +4220,21 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
   function rectsOverlap(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
-  function getNonDraggedRects(draggedKeys, texture, factorX, factorY) {
+  function getNonDraggedRects(draggedKeys, factorX, factorY) {
     let rects = [];
     for (let cube of Cube.all) {
       if (!cube.visibility) continue;
       if (cube.box_uv) {
         let key = faceKey(cube.uuid, "__box__");
         if (draggedKeys.has(key)) continue;
-        rects.push(getBoxUVPixelRect(cube, factorX, factorY));
+        rects.push({ rect: getBoxUVPixelRect(cube, factorX, factorY) });
       } else {
         for (let fkey in cube.faces) {
           let face = cube.faces[fkey];
           if (face.texture === null) continue;
-          if (face.getTexture() !== texture) continue;
           let key = faceKey(cube.uuid, fkey);
           if (draggedKeys.has(key)) continue;
-          rects.push(getFacePixelRect(face, factorX, factorY));
+          rects.push({ rect: getFacePixelRect(face, factorX, factorY), face });
         }
       }
     }
@@ -4308,10 +4307,16 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       }
     }
     let otherRects;
+    let textures = /* @__PURE__ */ new Map();
+    let hasTexture = (face) => {
+      let key = face.cube.uuid + ":" + face.texture;
+      if (!textures.has(key)) textures.set(key, face.getTexture());
+      return textures.get(key) === texture;
+    };
     let getOverlaps = (key, pixelRect) => {
       if (session.faceLayerMap.has(key)) return [];
-      otherRects ??= getNonDraggedRects(draggedKeys, texture, factorX, factorY);
-      return otherRects.filter((other) => rectsOverlap(pixelRect, other));
+      otherRects ??= getNonDraggedRects(draggedKeys, factorX, factorY);
+      return otherRects.filter((other) => rectsOverlap(pixelRect, other.rect) && (!other.face || hasTexture(other.face))).map((other) => other.rect);
     };
     for (let el of elements) {
       if (!(el instanceof Cube)) continue;

@@ -137,28 +137,22 @@ function rectsOverlap(
 
 type PixelRect = { x: number; y: number; w: number; h: number };
 
-/** Pixel rects of the texture's visible faces that aren't dragged, in one pass over the model */
-function getNonDraggedRects(
-    draggedKeys: Set<string>,
-    texture: Texture,
-    factorX: number,
-    factorY: number
-): PixelRect[] {
-    let rects: PixelRect[] = [];
+/** Pixel rects of the visible faces that aren't dragged, with their face to check the texture of only where a rect overlaps */
+function getNonDraggedRects(draggedKeys: Set<string>, factorX: number, factorY: number) {
+    let rects: { rect: PixelRect; face?: CubeFace }[] = [];
     for (let cube of Cube.all) {
         if (!cube.visibility) continue;
         if ((cube as any).box_uv) {
             let key = faceKey(cube.uuid, '__box__');
             if (draggedKeys.has(key)) continue;
-            rects.push(getBoxUVPixelRect(cube, factorX, factorY));
+            rects.push({ rect: getBoxUVPixelRect(cube, factorX, factorY) });
         } else {
             for (let fkey in cube.faces) {
                 let face = cube.faces[fkey as CubeFaceDirection];
                 if (face.texture === null) continue;
-                if ((face as any).getTexture() !== texture) continue;
                 let key = faceKey(cube.uuid, fkey);
                 if (draggedKeys.has(key)) continue;
-                rects.push(getFacePixelRect(face, factorX, factorY));
+                rects.push({ rect: getFacePixelRect(face, factorX, factorY), face });
             }
         }
     }
@@ -242,12 +236,21 @@ function createLayersForDraggedFaces(
         }
     }
 
-    // Gathered once, and only when a face still needs its layer: asking every face for its texture per dragged face is quadratic
-    let otherRects: PixelRect[] | undefined;
+    // Gathered once, and only when a face still needs its layer; the texture lookup is slow, so only overlapping faces get it
+    let otherRects: ReturnType<typeof getNonDraggedRects> | undefined;
+    // In Hytale formats a face's texture follows from its cube and texture value, so faces sharing both are looked up once
+    let textures = new Map<string, ReturnType<CubeFace['getTexture']>>();
+    let hasTexture = (face: CubeFace) => {
+        let key = face.cube.uuid + ':' + face.texture;
+        if (!textures.has(key)) textures.set(key, face.getTexture());
+        return textures.get(key) === texture;
+    };
     let getOverlaps = (key: string, pixelRect: PixelRect) => {
         if (session.faceLayerMap.has(key)) return [];
-        otherRects ??= getNonDraggedRects(draggedKeys, texture, factorX, factorY);
-        return otherRects.filter(other => rectsOverlap(pixelRect, other));
+        otherRects ??= getNonDraggedRects(draggedKeys, factorX, factorY);
+        return otherRects
+            .filter(other => rectsOverlap(pixelRect, other.rect) && (!other.face || hasTexture(other.face)))
+            .map(other => other.rect);
     };
 
     for (let el of elements) {

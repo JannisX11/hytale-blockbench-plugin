@@ -1268,8 +1268,7 @@
       originalUpdateTexture.call(this);
       if (!isHytaleFormat() || this.texture !== 0) return;
       for (let element of UVEditor.getMappableElements()) {
-        let selected2 = UVEditor.getSelectedFaces(element).map((key) => element.faces[key]);
-        let texture = [...selected2, ...Object.values(element.faces)].map((face) => face.getTexture()).find((tex) => tex instanceof Texture);
+        let texture = getFirstFaceTexture(element);
         if (!texture) continue;
         this.texture = texture;
         this.layer = texture.selected_layer || null;
@@ -1282,6 +1281,13 @@
         vue.updateTexture = originalUpdateTexture;
       }
     });
+    function getFirstFaceTexture(element) {
+      let keys = /* @__PURE__ */ new Set([...UVEditor.getSelectedFaces(element), ...Object.keys(element.faces)]);
+      for (let key of keys) {
+        let texture = element.faces[key]?.getTexture();
+        if (texture instanceof Texture) return texture;
+      }
+    }
   }
 
   // src/attachment_texture.ts

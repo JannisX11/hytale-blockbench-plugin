@@ -54,10 +54,7 @@ export function setupTextureHandling() {
         if (!isHytaleFormat() || this.texture !== 0) return;
 
         for (let element of UVEditor.getMappableElements() as Cube[]) {
-            let selected: CubeFace[] = UVEditor.getSelectedFaces(element).map((key: CubeFaceDirection) => element.faces[key]);
-            let texture = [...selected, ...Object.values(element.faces)]
-                .map(face => face.getTexture())
-                .find((tex): tex is Texture => tex instanceof Texture);
+            let texture = getFirstFaceTexture(element);
             if (!texture) continue;
             this.texture = texture;
             this.layer = texture.selected_layer || null;
@@ -70,6 +67,14 @@ export function setupTextureHandling() {
             vue.updateTexture = originalUpdateTexture;
         }
     });
+    // Runs on every UV editor update: stops at the first textured face, selected faces first, each face once
+    function getFirstFaceTexture(element: Cube): Texture | undefined {
+        let keys = new Set([...UVEditor.getSelectedFaces(element), ...Object.keys(element.faces)]);
+        for (let key of keys) {
+            let texture = element.faces[key as CubeFaceDirection]?.getTexture();
+            if (texture instanceof Texture) return texture;
+        }
+    }
 
     /*let on_update_select = Blockbench.on('update_texture_selection', (arg) => {
         if (Texture.getDefault()) updateUVSize(Texture.getDefault());

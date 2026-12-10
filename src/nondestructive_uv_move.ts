@@ -151,8 +151,8 @@ function rectsOverlap(
 
 type PixelRect = { x: number; y: number; w: number; h: number };
 
-function getOverlappingNonDraggedRects(
-    pixelRect: PixelRect,
+/** Pixel rects of the texture's visible faces that aren't dragged, in one pass over the model */
+function getNonDraggedRects(
     draggedKeys: Set<string>,
     texture: Texture,
     factorX: number,
@@ -164,8 +164,7 @@ function getOverlappingNonDraggedRects(
         if ((cube as any).box_uv) {
             let key = faceKey(cube.uuid, '__box__');
             if (draggedKeys.has(key)) continue;
-            let otherRect = getBoxUVPixelRect(cube, factorX, factorY);
-            if (rectsOverlap(pixelRect, otherRect)) rects.push(otherRect);
+            rects.push(getBoxUVPixelRect(cube, factorX, factorY));
         } else {
             for (let fkey in cube.faces) {
                 let face = cube.faces[fkey as CubeFaceDirection];
@@ -173,8 +172,7 @@ function getOverlappingNonDraggedRects(
                 if ((face as any).getTexture() !== texture) continue;
                 let key = faceKey(cube.uuid, fkey);
                 if (draggedKeys.has(key)) continue;
-                let otherRect = getFacePixelRect(face, factorX, factorY);
-                if (rectsOverlap(pixelRect, otherRect)) rects.push(otherRect);
+                rects.push(getFacePixelRect(face, factorX, factorY));
             }
         }
     }
@@ -258,14 +256,21 @@ function createLayersForDraggedFaces(
         }
     }
 
+    // Gathered once, and only when a face still needs its layer: asking every face for its texture per dragged face is quadratic
+    let otherRects: PixelRect[] | undefined;
+    let getOverlaps = (key: string, pixelRect: PixelRect) => {
+        if (session.faceLayerMap.has(key)) return [];
+        otherRects ??= getNonDraggedRects(draggedKeys, texture, factorX, factorY);
+        return otherRects.filter(other => rectsOverlap(pixelRect, other));
+    };
+
     for (let el of elements) {
         if (!(el instanceof Cube)) continue;
 
         if ((el as any).box_uv) {
             let key = faceKey(el.uuid, '__box__');
             let pixelRect = getBoxUVPixelRect(el, factorX, factorY);
-            let overlaps = getOverlappingNonDraggedRects(pixelRect, draggedKeys, texture, factorX, factorY);
-            ensureFaceLayer(session, el, key, pixelRect, overlaps);
+            ensureFaceLayer(session, el, key, pixelRect, getOverlaps(key, pixelRect));
         } else {
             let selectedFaces = UVEditor.getSelectedFaces(el);
             for (let fkey of selectedFaces) {
@@ -275,8 +280,7 @@ function createLayersForDraggedFaces(
 
                 let key = faceKey(el.uuid, fkey);
                 let pixelRect = getFacePixelRect(face, factorX, factorY);
-                let overlaps = getOverlappingNonDraggedRects(pixelRect, draggedKeys, texture, factorX, factorY);
-                ensureFaceLayer(session, el, key, pixelRect, overlaps);
+                ensureFaceLayer(session, el, key, pixelRect, getOverlaps(key, pixelRect));
             }
         }
     }

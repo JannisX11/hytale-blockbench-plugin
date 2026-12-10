@@ -127,11 +127,12 @@ function sessionFromLayers(texture: Texture, source: Texture): LinkedSession {
 /** Whether a face layer no longer lines up with its face: its UV was edited without UV link, or the face is gone */
 function hasStaleLayers(session: LinkedSession): boolean {
     let [factorX, factorY] = getPixelFactors(session.texture);
+    let cubes = new Map(Cube.all.map(cube => [cube.uuid, cube]));
     return [...session.faceLayerMap].some(([key, layer]) => !layerMatchesFace(key, layer));
 
     function layerMatchesFace(key: string, layer: TextureLayer): boolean {
         let split = key.lastIndexOf(':');
-        let cube = Cube.all.find(cube => cube.uuid === key.slice(0, split));
+        let cube = cubes.get(key.slice(0, split));
         let fkey = key.slice(split + 1);
         if (!cube || cube.box_uv !== (fkey === '__box__')) return false;
 

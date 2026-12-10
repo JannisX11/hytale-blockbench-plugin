@@ -8514,10 +8514,11 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   }
   function hasStaleLayers(session) {
     let [factorX, factorY] = getPixelFactors(session.texture);
+    let cubes = new Map(Cube.all.map((cube) => [cube.uuid, cube]));
     return [...session.faceLayerMap].some(([key, layer]) => !layerMatchesFace(key, layer));
     function layerMatchesFace(key, layer) {
       let split = key.lastIndexOf(":");
-      let cube = Cube.all.find((cube2) => cube2.uuid === key.slice(0, split));
+      let cube = cubes.get(key.slice(0, split));
       let fkey = key.slice(split + 1);
       if (!cube || cube.box_uv !== (fkey === "__box__")) return false;
       let offset, rect;

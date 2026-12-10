@@ -11,7 +11,6 @@ interface LinkedSession {
     // Texture whose faces define the layout; differs from texture for linked variants
     source: Texture;
     originalCanvas: HTMLCanvasElement;
-    originalUVs: Map<string, number[]>;
     faceLayerMap: Map<string, TextureLayer>;
     baseLayer: TextureLayer;
 }
@@ -85,23 +84,6 @@ function getBoxUVPixelRect(cube: Cube, factorX: number, factorY: number) {
     return { x, y, w, h };
 }
 
-function captureUVs(texture: Texture): Map<string, number[]> {
-    let originalUVs = new Map<string, number[]>();
-    for (let cube of Cube.all) {
-        if ((cube as any).box_uv) {
-            originalUVs.set(faceKey(cube.uuid, '__box__'), [...cube.uv_offset]);
-        } else {
-            for (let fkey in cube.faces) {
-                let face = cube.faces[fkey as CubeFaceDirection];
-                if (face.texture === null) continue;
-                if ((face as any).getTexture() !== texture) continue;
-                originalUVs.set(faceKey(cube.uuid, fkey), [...face.uv]);
-            }
-        }
-    }
-    return originalUVs;
-}
-
 /** A canvas kept in CPU memory like Blockbench's texture and layer canvases: drawing a GPU canvas into those reads it back, one sync per layer */
 function createCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
     let canvas = document.createElement('canvas');
@@ -137,7 +119,6 @@ function sessionFromLayers(texture: Texture, source: Texture): LinkedSession {
         texture,
         source,
         originalCanvas,
-        originalUVs: captureUVs(source),
         faceLayerMap,
         baseLayer,
     };
@@ -209,7 +190,6 @@ function newSession(texture: Texture, source: Texture): LinkedSession {
         texture,
         source,
         originalCanvas,
-        originalUVs: captureUVs(source),
         faceLayerMap: new Map(),
         baseLayer,
     };

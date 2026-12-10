@@ -5823,6 +5823,43 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/uv_drag_view.ts
+  function setupUVDragView() {
+    let vue = UVEditor.vue;
+    let originalDrag = vue.drag;
+    let originalUpdateView = Canvas.updateView;
+    let refreshPending = false;
+    vue.drag = function(options) {
+      let onDrag = options.onDrag;
+      if (onDrag && isHytaleFormat()) {
+        options.onDrag = function(...args) {
+          let result = onDrag.apply(this, args);
+          refreshPending = true;
+          return result;
+        };
+      }
+      return originalDrag.call(this, options);
+    };
+    let updateView = function(options) {
+      if (refreshPending) {
+        refreshPending = false;
+        let aspects = options.element_aspects;
+        let uvOnly = aspects && Object.keys(aspects).length == 1 && aspects.uv;
+        if (uvOnly && options.elements === Outliner.elements) {
+          options = { ...options, elements: UVEditor.getMappableElements() };
+        }
+      }
+      return originalUpdateView.call(this, options);
+    };
+    Object.assign(Canvas, { updateView });
+    track({
+      delete() {
+        vue.drag = originalDrag;
+        Object.assign(Canvas, { updateView: originalUpdateView });
+      }
+    });
+  }
+
   // src/plugin.ts
   BBPlugin.register("hytale_plugin", {
     title: "Hytale Models",
@@ -5868,6 +5905,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupUITweaks();
       setupPivotSnap();
       setupEraserLockAlpha();
+      setupUVDragView();
       let panel_setup_listener;
       function showCollectionPanel() {
         const local_storage_key = "hytale_plugin:collection_panel_setup";

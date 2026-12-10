@@ -4281,12 +4281,28 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       baseLayer
     };
   }
+  function enableLayers(texture) {
+    texture.layers_enabled = true;
+    if (texture.layers.length) return;
+    let layer = new TextureLayer({}, texture);
+    layer.setSize(texture.width, texture.height);
+    layer.ctx.putImageData(texture.ctx.getImageData(0, 0, texture.width, texture.height), 0, 0);
+    layer.addForEditing();
+  }
+  var layerPanelsStale = false;
+  function refreshLayerPanels() {
+    if (!layerPanelsStale) return;
+    layerPanelsStale = false;
+    updateInterfacePanels();
+    BARS.updateConditions();
+  }
   function newSession(texture, source) {
     if (texture.layers_enabled) {
       return sessionFromLayers(texture, source);
     }
     let originalCanvas = snapshotCanvas(texture);
-    texture.activateLayers(false);
+    enableLayers(texture);
+    if (texture === source || texture === Texture.selected) layerPanelsStale = true;
     let baseLayer = texture.layers[0];
     return {
       texture,
@@ -4675,6 +4691,26 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     window.addEventListeners(document, "mousemove touchmove", drag);
     window.addEventListeners(document, "mouseup touchend", stop);
   }
+  function captureDraggedUVs(elements) {
+    let uvs = [];
+    for (let el of elements) {
+      if (!(el instanceof Cube)) continue;
+      if (el.box_uv) {
+        uvs.push([el.uv_offset, el.uv_offset.slice()]);
+      } else {
+        for (let fkey of UVEditor.getSelectedFaces(el)) {
+          let face = el.faces[fkey];
+          if (face) uvs.push([face.uv, face.uv.slice()]);
+        }
+      }
+    }
+    return uvs;
+  }
+  function restoreDraggedUVs(uvs) {
+    for (let [target, values] of uvs) {
+      values.forEach((value, i) => target[i] = value);
+    }
+  }
   function linkedDragFace(element, face_key, event) {
     if (event.which == 2 || event.which == 3) return;
     if (element && !element.selected) {
@@ -4701,6 +4737,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     Undo.initEdit({ elements, uv_only: true });
     let started = false;
     let session;
+    let startUVs;
     this.drag({
       event,
       snap: UVEditor.isBoxUV() ? 1 : void 0,
@@ -4714,10 +4751,9 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
             textures: [texture, ...linked]
           });
           session = ensureSession(texture, linked);
-          for (let s of allSessions()) {
-            createLayersForDraggedFaces(s, elements);
-            bringDraggedLayersToTop(s, elements);
-          }
+          startUVs = captureDraggedUVs(elements);
+          createLayersForDraggedFaces(session, elements);
+          bringDraggedLayersToTop(session, elements);
         }
         elements.forEach((el) => {
           if (el.box_uv) {
@@ -4769,13 +4805,22 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       onEnd: () => {
         UVEditor.disableAutoUV();
         if (session) {
+          if (startUVs && linkedSessions.length) {
+            let endUVs = captureDraggedUVs(elements);
+            restoreDraggedUVs(startUVs);
+            for (let s of linkedSessions) {
+              createLayersForDraggedFaces(s, elements);
+              bringDraggedLayersToTop(s, elements);
+            }
+            restoreDraggedUVs(endUVs);
+            linkedSessions.forEach((s) => syncLayerOffsets(s, elements));
+          }
           allSessions().forEach((s) => s.texture.updateLayerChanges(true));
         }
         Canvas.updateView({ elements, element_aspects: { uv: true } });
         Undo.finishEdit("Move UV");
       },
-      onAbort: () => {
-      }
+      onAbort: refreshLayerPanels
     });
   }
   function getSelectedFaceKey() {
@@ -4928,6 +4973,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       linkedSessions = [];
       insideUndoRedo = false;
     }
+    track(Blockbench.on("finished_edit", refreshLayerPanels));
     let undoListener = Blockbench.on("undo", onUndoRedo);
     track(undoListener);
     let redoListener = Blockbench.on("redo", onUndoRedo);

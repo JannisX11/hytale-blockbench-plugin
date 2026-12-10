@@ -4169,22 +4169,6 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     let h = Math.ceil((cube.uv_offset[1] + uvH) * factorY) - y;
     return { x, y, w, h };
   }
-  function captureUVs(texture) {
-    let originalUVs = /* @__PURE__ */ new Map();
-    for (let cube of Cube.all) {
-      if (cube.box_uv) {
-        originalUVs.set(faceKey(cube.uuid, "__box__"), [...cube.uv_offset]);
-      } else {
-        for (let fkey in cube.faces) {
-          let face = cube.faces[fkey];
-          if (face.texture === null) continue;
-          if (face.getTexture() !== texture) continue;
-          originalUVs.set(faceKey(cube.uuid, fkey), [...face.uv]);
-        }
-      }
-    }
-    return originalUVs;
-  }
   function createCanvas(width, height) {
     let canvas = document.createElement("canvas");
     canvas.width = width;
@@ -4211,7 +4195,6 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     activeSession = {
       texture,
       originalCanvas,
-      originalUVs: captureUVs(texture),
       faceLayerMap,
       baseLayer
     };
@@ -4231,7 +4214,6 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     activeSession = {
       texture,
       originalCanvas,
-      originalUVs: captureUVs(texture),
       faceLayerMap: /* @__PURE__ */ new Map(),
       baseLayer
     };

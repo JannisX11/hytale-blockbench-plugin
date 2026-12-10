@@ -80,11 +80,17 @@ function captureUVs(texture: Texture): Map<string, number[]> {
     return originalUVs;
 }
 
-function snapshotCanvas(texture: Texture): HTMLCanvasElement {
+/** A canvas kept in CPU memory like Blockbench's texture and layer canvases: drawing a GPU canvas into those reads it back, one sync per layer */
+function createCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
     let canvas = document.createElement('canvas');
-    canvas.width = texture.width;
-    canvas.height = texture.height;
-    canvas.getContext('2d')!.drawImage((texture as any).canvas, 0, 0);
+    canvas.width = width;
+    canvas.height = height;
+    return [canvas, canvas.getContext('2d', { willReadFrequently: true })!];
+}
+
+function snapshotCanvas(texture: Texture): HTMLCanvasElement {
+    let [canvas, ctx] = createCanvas(texture.width, texture.height);
+    ctx.drawImage(texture.canvas, 0, 0);
     return canvas;
 }
 
@@ -352,10 +358,8 @@ function flattenTexture(texture: Texture) {
 
     (texture as any).updateLayerChanges(true);
 
-    let composited = document.createElement('canvas');
-    composited.width = texture.width;
-    composited.height = texture.height;
-    composited.getContext('2d')!.drawImage((texture as any).canvas, 0, 0);
+    let [composited, composited_ctx] = createCanvas(texture.width, texture.height);
+    composited_ctx.drawImage(texture.canvas, 0, 0);
 
     while ((texture as any).layers.length) {
         (texture as any).layers[0].remove(false);
@@ -389,19 +393,12 @@ function teardownSession() {
 function rotateCanvasByDegrees(source: HTMLCanvasElement, degrees: number): HTMLCanvasElement {
     let norm = ((degrees % 360) + 360) % 360;
     let sw = source.width, sh = source.height;
-    let result = document.createElement('canvas');
-    if (norm === 90 || norm === 270) {
-        result.width = sh;
-        result.height = sw;
-    } else {
-        result.width = sw;
-        result.height = sh;
-    }
+    let quarter = norm === 90 || norm === 270;
+    let [result, ctx] = createCanvas(quarter ? sh : sw, quarter ? sw : sh);
     if (norm === 0) {
-        result.getContext('2d')!.drawImage(source, 0, 0);
+        ctx.drawImage(source, 0, 0);
         return result;
     }
-    let ctx = result.getContext('2d')!;
     ctx.translate(result.width / 2, result.height / 2);
     ctx.rotate(-norm * Math.PI / 180);
     ctx.drawImage(source, -sw / 2, -sh / 2);
@@ -416,10 +413,8 @@ function captureLayerSnapshotsForRotation(session: LinkedSession): Map<string, L
             let key = faceKey(el.uuid, fkey);
             let layer = session.faceLayerMap.get(key);
             if (!layer) continue;
-            let canvas = document.createElement('canvas');
-            canvas.width = layer.canvas.width;
-            canvas.height = layer.canvas.height;
-            canvas.getContext('2d')!.drawImage(layer.canvas, 0, 0);
+            let [canvas, ctx] = createCanvas(layer.canvas.width, layer.canvas.height);
+            ctx.drawImage(layer.canvas, 0, 0);
             snapshots.set(key, { canvas });
         }
     }

@@ -5,7 +5,7 @@ import { CustomMenuItem } from "blockbench-types/generated/interface/menu";
 import { track } from "../cleanup";
 import { FORMAT_IDS, isHytaleFormat } from "../formats";
 import { updateUVSize } from "../texture";
-import { findCollectionOf } from "./attach_to";
+import { findCollectionOf, withOwnershipScope } from "./attach_to";
 
 export type AttachmentCollection = Collection & {
 	texture: string;
@@ -67,17 +67,31 @@ export function setupAttachmentTextures() {
 	});
 	track(textureProperty);
 
+	// Textures by uuid for the UV editor render running, dropped when it returns
+	let textureMemo: Map<string, Texture | null> | undefined;
+	let scoped = <T>(fn: () => T): T => {
+		if (textureMemo) return fn();
+		textureMemo = new Map();
+		try {
+			return withOwnershipScope(fn);
+		} finally {
+			textureMemo = undefined;
+		}
+	};
+
 	// Resolve texture per-collection instead of per-face
 	let originalGetTexture = CubeFace.prototype.getTexture;
 	CubeFace.prototype.getTexture = function(...args) {
 		if (isHytaleFormat()) {
 			let collection = findCollectionOf(this.cube) as AttachmentCollection | undefined;
 			if (collection && "texture" in collection) {
-				if (collection.texture) {
-					let texture = Texture.all.find(t => t.uuid == collection.texture);
-					if (texture) return texture;
+				if (!collection.texture) return null;
+				let texture = textureMemo?.get(collection.texture);
+				if (texture === undefined) {
+					texture = Texture.all.find(t => t.uuid == collection.texture) ?? null;
+					textureMemo?.set(collection.texture, texture);
 				}
-				return null;
+				return texture;
 			}
 			if (this.texture == null) return null;
 			return Texture.getDefault();
@@ -87,6 +101,50 @@ export function setupAttachmentTextures() {
 	track({
 		delete() {
 			CubeFace.prototype.getTexture = originalGetTexture;
+		}
+	});
+
+	// The UV editor looks up every face's texture on each render; read ownership once per render. No event covers it
+	let uvVue = UVEditor.vue;
+	let originalRender = uvVue._render;
+	uvVue._render = function(this: Vue) {
+		return scoped(() => originalRender.call(this));
+	};
+	// Box selection tests every face's texture per pointer move, in handlers onPointerDown registers; run them scoped too. No event covers them
+	type Handler = (event: Event) => void;
+	let scopedHandlers = new WeakMap<Handler, Handler>();
+	let scopeHandler = (handler: Handler): Handler => {
+		let wrapped = scopedHandlers.get(handler);
+		if (!wrapped) {
+			wrapped = event => {
+				// The handlers remove themselves by their own reference
+				let remove = window.removeEventListeners;
+				window.removeEventListeners = (el, events, func, option) => remove(el, events, scopedHandlers.get(func) ?? func, option);
+				try {
+					scoped(() => handler(event));
+				} finally {
+					window.removeEventListeners = remove;
+				}
+			};
+			scopedHandlers.set(handler, wrapped);
+		}
+		return wrapped;
+	};
+	let originalPointerDown = uvVue.onPointerDown;
+	uvVue.onPointerDown = function(this: Vue, event: PointerEvent) {
+		if (!isHytaleFormat()) return originalPointerDown.call(this, event);
+		let add = window.addEventListeners;
+		window.addEventListeners = (el, events, func, option) => add(el, events, scopeHandler(func), option);
+		try {
+			return originalPointerDown.call(this, event);
+		} finally {
+			window.addEventListeners = add;
+		}
+	};
+	track({
+		delete() {
+			uvVue._render = originalRender;
+			uvVue.onPointerDown = originalPointerDown;
 		}
 	});
 

@@ -37,7 +37,6 @@ interface Tool {
 }
 interface BarItemRegistry {
 	add_group: Action
-	move_texture_with_uv: Toggle
 }
 
 /** Blockbench's rotate gizmo internals; mirrors THREE.TransformGizmoRotate in transform_gizmo.js */

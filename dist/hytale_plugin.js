@@ -4316,7 +4316,37 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     };
     return activeSession;
   }
+  function hasStaleLayers(session) {
+    let [factorX, factorY] = getPixelFactors(session.texture);
+    return [...session.faceLayerMap].some(([key, layer]) => !layerMatchesFace(key, layer));
+    function layerMatchesFace(key, layer) {
+      let split = key.lastIndexOf(":");
+      let cube = Cube.all.find((cube2) => cube2.uuid === key.slice(0, split));
+      let fkey = key.slice(split + 1);
+      if (!cube || cube.box_uv !== (fkey === "__box__")) return false;
+      let offset, rect;
+      if (cube.box_uv) {
+        offset = cube.uv_offset;
+        rect = getBoxUVPixelRect(cube, factorX, factorY);
+      } else {
+        let face = cube.faces[fkey];
+        if (!face || face.texture === null || face.getTexture() !== session.texture) return false;
+        let bounds = face.getBoundingRect();
+        offset = [bounds.ax, bounds.ay];
+        rect = getFacePixelRect(face, factorX, factorY);
+      }
+      return layer.offset[0] === Math.round(offset[0] * factorX) && layer.offset[1] === Math.round(offset[1] * factorY) && Math.abs(layer.canvas.width - rect.w) <= 1 && Math.abs(layer.canvas.height - rect.h) <= 1;
+    }
+  }
   function ensureSession(texture, elements) {
+    let session = getSession(texture);
+    if (hasStaleLayers(session)) {
+      teardownSession();
+      session = getSession(texture);
+    }
+    return session;
+  }
+  function getSession(texture) {
     if (activeSession && activeSession.texture === texture) return activeSession;
     if (activeSession && activeSession.texture !== texture) {
       bakeSession();

@@ -8504,15 +8504,14 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   function rectsOverlap(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
-  function getOverlappingNonDraggedRects(pixelRect, draggedKeys, texture, factorX, factorY) {
+  function getNonDraggedRects(draggedKeys, texture, factorX, factorY) {
     let rects = [];
     for (let cube of Cube.all) {
       if (!cube.visibility) continue;
       if (cube.box_uv) {
         let key = faceKey(cube.uuid, "__box__");
         if (draggedKeys.has(key)) continue;
-        let otherRect = getBoxUVPixelRect(cube, factorX, factorY);
-        if (rectsOverlap(pixelRect, otherRect)) rects.push(otherRect);
+        rects.push(getBoxUVPixelRect(cube, factorX, factorY));
       } else {
         for (let fkey in cube.faces) {
           let face = cube.faces[fkey];
@@ -8520,8 +8519,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
           if (face.getTexture() !== texture) continue;
           let key = faceKey(cube.uuid, fkey);
           if (draggedKeys.has(key)) continue;
-          let otherRect = getFacePixelRect(face, factorX, factorY);
-          if (rectsOverlap(pixelRect, otherRect)) rects.push(otherRect);
+          rects.push(getFacePixelRect(face, factorX, factorY));
         }
       }
     }
@@ -8594,13 +8592,18 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         }
       }
     }
+    let otherRects;
+    let getOverlaps = (key, pixelRect) => {
+      if (session.faceLayerMap.has(key)) return [];
+      otherRects ??= getNonDraggedRects(draggedKeys, texture, factorX, factorY);
+      return otherRects.filter((other) => rectsOverlap(pixelRect, other));
+    };
     for (let el of elements) {
       if (!(el instanceof Cube)) continue;
       if (el.box_uv) {
         let key = faceKey(el.uuid, "__box__");
         let pixelRect = getBoxUVPixelRect(el, factorX, factorY);
-        let overlaps = getOverlappingNonDraggedRects(pixelRect, draggedKeys, texture, factorX, factorY);
-        ensureFaceLayer(session, el, key, pixelRect, overlaps);
+        ensureFaceLayer(session, el, key, pixelRect, getOverlaps(key, pixelRect));
       } else {
         let selectedFaces = UVEditor.getSelectedFaces(el);
         for (let fkey of selectedFaces) {
@@ -8609,8 +8612,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
           if (face.getTexture() !== texture) continue;
           let key = faceKey(el.uuid, fkey);
           let pixelRect = getFacePixelRect(face, factorX, factorY);
-          let overlaps = getOverlappingNonDraggedRects(pixelRect, draggedKeys, texture, factorX, factorY);
-          ensureFaceLayer(session, el, key, pixelRect, overlaps);
+          ensureFaceLayer(session, el, key, pixelRect, getOverlaps(key, pixelRect));
         }
       }
     }

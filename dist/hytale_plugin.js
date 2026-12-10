@@ -1941,11 +1941,9 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
         const face = cube.faces[faceKey2];
         if (face.enabled === false) continue;
         if (face.texture === null) continue;
+        if (!isPointInRect(uvX, uvY, face.getBoundingRect())) continue;
         if (face.getTexture() != UVEditor.texture && UVEditor.texture != 0) continue;
-        const rect = face.getBoundingRect();
-        if (isPointInRect(uvX, uvY, rect)) {
-          faces.push({ cube, faceKey: faceKey2 });
-        }
+        faces.push({ cube, faceKey: faceKey2 });
       }
     }
     faces.sort((a, b) => {

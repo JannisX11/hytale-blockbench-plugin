@@ -52,12 +52,10 @@ function getFacesAtUVPosition(uvX: number, uvY: number): Array<{ cube: Cube; fac
 			if (face.enabled === false) continue;
 			// Only faces the UV editor can draw for the current texture
 			if (face.texture === null) continue;
+			// Position first: the texture lookup is the costly check
+			if (!isPointInRect(uvX, uvY, face.getBoundingRect())) continue;
 			if (face.getTexture() != UVEditor.texture && UVEditor.texture != 0) continue;
-
-			const rect = face.getBoundingRect();
-			if (isPointInRect(uvX, uvY, rect)) {
-				faces.push({ cube, faceKey });
-			}
+			faces.push({ cube, faceKey });
 		}
 	}
 

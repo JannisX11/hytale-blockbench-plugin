@@ -4136,77 +4136,112 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
   }
 
   // src/uv_group_rotation.ts
-  function captureUVGroupRotation(elements) {
+  function normalizeDegrees(degrees) {
+    return (Math.round(degrees / 90) * 90 % 360 + 360) % 360;
+  }
+  function captureUVGroupRotation(elements = UVEditor.getMappableElements()) {
     if (!isHytaleFormat()) return null;
+    let shown = UVEditor.texture;
     let faces = [];
     let min = [Infinity, Infinity], max = [-Infinity, -Infinity];
     for (let el of elements) {
-      if (!(el instanceof Cube) || el.box_uv) continue;
+      if (!(el instanceof Cube)) return null;
+      if (el.box_uv) continue;
       for (let fkey of UVEditor.getSelectedFaces(el)) {
         let face = el.faces[fkey];
         if (!face || face.texture === null) continue;
+        if (shown && face.getTexture() !== shown) continue;
         let rect = face.getBoundingRect();
-        faces.push({ face, center: [rect.ax + rect.w / 2, rect.ay + rect.h / 2] });
+        faces.push({
+          face,
+          uv: [face.uv[0], face.uv[1], face.uv[2], face.uv[3]],
+          rotation: face.rotation || 0,
+          center: [rect.ax + rect.w / 2, rect.ay + rect.h / 2]
+        });
         min = [Math.min(min[0], rect.ax), Math.min(min[1], rect.ay)];
         max = [Math.max(max[0], rect.bx), Math.max(max[1], rect.by)];
       }
     }
-    if (faces.length < 2) return null;
-    let texture = UVEditor.texture;
-    let grid = texture ? UVEditor.getUVWidth() / texture.width : 1;
+    if (!faces.length) return null;
+    let grid = shown ? UVEditor.getUVWidth() / shown.width : 1;
     return {
       faces,
       center: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2],
       size: [max[0] - min[0], max[1] - min[1]],
-      grid
+      grid: grid || 1
     };
   }
+  function getUVGroupFaceKeys(group) {
+    return new Set(group.faces.map(({ face }) => `${face.cube.uuid}:${face.direction}`));
+  }
   function applyUVGroupRotation(group, degrees) {
-    let quarterTurns = (Math.round(degrees / 90) % 4 + 4) % 4;
-    let [cx, cy] = group.center;
-    let [w, h] = group.size;
-    let shift = 0;
-    let odd = Math.round((w + h) / group.grid) % 2 === 1;
-    if (odd && quarterTurns % 2 === 1) {
-      shift = (h > w ? 0.5 : -0.5) * group.grid;
+    let delta = normalizeDegrees(degrees);
+    let quarterTurns = delta / 90;
+    for (let { face, uv, rotation } of group.faces) {
+      face.uv.splice(0, 4, ...uv);
+      face.rotation = normalizeDegrees(rotation + delta);
+      if (quarterTurns % 2 === 1) turnFace(face);
     }
-    let targets = group.faces.map(({ face, center }) => {
-      let dx = center[0] - cx, dy = center[1] - cy;
-      for (let i = 0; i < quarterTurns; i++) [dx, dy] = [dy, -dx];
-      return { face, x: cx + dx + shift, y: cy + dy + shift };
-    });
-    let offset = [0, 0];
+    if (group.faces.length > 1) {
+      let [cx, cy] = group.center;
+      let [w, h] = group.size;
+      let shift = 0;
+      let odd = Math.round((w + h) / group.grid) % 2 === 1;
+      if (odd && quarterTurns % 2 === 1) {
+        shift = (h > w ? 0.5 : -0.5) * group.grid;
+      }
+      for (let { face, center } of group.faces) {
+        let dx = center[0] - cx, dy = center[1] - cy;
+        for (let i = 0; i < quarterTurns; i++) [dx, dy] = [dy, -dx];
+        let rect = face.getBoundingRect();
+        moveFace(face, cx + dx + shift - (rect.ax + rect.w / 2), cy + dy + shift - (rect.ay + rect.h / 2));
+      }
+    }
     if (UVEditor.isUVClamped()) {
       let min = [Infinity, Infinity], max = [-Infinity, -Infinity];
-      for (let { face, x, y } of targets) {
+      for (let { face } of group.faces) {
         let rect = face.getBoundingRect();
-        min = [Math.min(min[0], x - rect.w / 2), Math.min(min[1], y - rect.h / 2)];
-        max = [Math.max(max[0], x + rect.w / 2), Math.max(max[1], y + rect.h / 2)];
+        min = [Math.min(min[0], rect.ax), Math.min(min[1], rect.ay)];
+        max = [Math.max(max[0], rect.bx), Math.max(max[1], rect.by)];
       }
-      offset = [
-        Math.max(0, -min[0]) - Math.max(0, max[0] - UVEditor.getUVWidth()),
-        Math.max(0, -min[1]) - Math.max(0, max[1] - UVEditor.getUVHeight())
-      ];
+      let ox = Math.max(0, -min[0]) - Math.max(0, max[0] - UVEditor.getUVWidth());
+      let oy = Math.max(0, -min[1]) - Math.max(0, max[1] - UVEditor.getUVHeight());
+      if (ox || oy) group.faces.forEach(({ face }) => moveFace(face, ox, oy));
     }
-    let cubes = /* @__PURE__ */ new Set();
-    for (let { face, x, y } of targets) {
-      let rect = face.getBoundingRect();
-      let mx = x + offset[0] - (rect.ax + rect.w / 2);
-      let my = y + offset[1] - (rect.ay + rect.h / 2);
-      face.uv[0] += mx;
-      face.uv[2] += mx;
-      face.uv[1] += my;
-      face.uv[3] += my;
-      cubes.add(face.cube);
+    let cubes = new Set(group.faces.map(({ face }) => face.cube));
+    for (let cube of cubes) {
+      cube.autouv = 0;
+      cube.preview_controller.updateUV(cube);
     }
-    for (let cube of cubes) cube.preview_controller.updateUV(cube);
+    function turnFace(face) {
+      let [w, h] = [face.uv[2] - face.uv[0], face.uv[3] - face.uv[1]];
+      face.uv[2] = face.uv[0] + h;
+      face.uv[3] = face.uv[1] + w;
+      if (w < 0) {
+        face.uv[0] += w;
+        face.uv[2] += w;
+        face.uv[1] -= w;
+        face.uv[3] -= w;
+      }
+      if (h < 0) {
+        face.uv[1] += h;
+        face.uv[3] += h;
+        face.uv[0] -= h;
+        face.uv[2] -= h;
+      }
+    }
+    function moveFace(face, x, y) {
+      face.uv[0] += x;
+      face.uv[2] += x;
+      face.uv[1] += y;
+      face.uv[3] += y;
+    }
   }
 
   // src/nondestructive_uv_move.ts
   var activeSession = null;
   var insideUndoRedo = false;
-  var layerRotationState = null;
-  var sliderGroupState = null;
+  var sliderRotation = null;
   function shouldUseLinkedMode() {
     return !!(FORMAT_IDS.includes(Format.id) && BarItems.move_texture_with_uv?.value && UVEditor.vue?.texture);
   }
@@ -4530,16 +4565,20 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     }
     return snapshots;
   }
-  function captureCurrentRotations() {
-    let rotations = /* @__PURE__ */ new Map();
-    for (let el of UVEditor.getMappableElements()) {
-      if (!(el instanceof Cube)) continue;
-      for (let fkey of UVEditor.getSelectedFaces(el)) {
-        let face = el.faces[fkey];
-        rotations.set(faceKey(el.uuid, fkey), face.rotation || 0);
-      }
+  function beginLayerRotation(group) {
+    let texture = UVEditor.texture;
+    if (!shouldUseLinkedMode() || !texture) return null;
+    let elements = UVEditor.getMappableElements();
+    let session = ensureSession(texture, elements);
+    createLayersForDraggedFaces(session, elements, texture);
+    return { session, snapshots: captureLayerSnapshotsForRotation(session), keys: getUVGroupFaceKeys(group) };
+  }
+  function rotateUVGroup(group, layers, degrees) {
+    applyUVGroupRotation(group, degrees);
+    if (layers) {
+      applyLayerRotations(layers.session, layers.snapshots, (key) => layers.keys.has(key) ? degrees : 0);
+      layers.session.texture.updateLayerChanges(false);
     }
-    return rotations;
   }
   function applyLayerRotations(session, snapshots, getDegrees) {
     for (let [key, snapshot] of snapshots) {
@@ -4552,50 +4591,26 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     }
     syncLayerOffsets(session, UVEditor.getMappableElements(), session.texture);
   }
-  function hytaleRotateFace(event, linked) {
+  function hytaleRotateFace(event, group) {
     let me = event;
     if (me.which === 2 || me.which === 3) return;
     event.stopPropagation();
     window.convertTouchEvent(event);
     let elements = UVEditor.getMappableElements();
-    let texture = this.texture;
-    if (linked && !texture) return;
-    let faceCenter = [0, 0];
-    let points = 0;
-    for (let el of elements) {
-      if (!(el instanceof Cube)) continue;
-      for (let fkey of UVEditor.getSelectedFaces(el)) {
-        let face = el.faces[fkey];
-        if (face instanceof CubeFace) {
-          faceCenter[0] += face.uv[0] + face.uv[2];
-          faceCenter[1] += face.uv[1] + face.uv[3];
-          points += 2;
-        }
-      }
-    }
-    if (points === 0) return;
-    faceCenter[0] /= points;
-    faceCenter[1] /= points;
-    let group = captureUVGroupRotation(elements);
-    if (group) faceCenter = [...group.center];
+    let texture = UVEditor.texture;
+    let linked = shouldUseLinkedMode() && !!texture;
     Undo.initEdit({
       elements,
       uv_only: true,
       bitmap: linked,
-      textures: linked ? [texture] : void 0
+      textures: linked && texture ? [texture] : void 0
     });
-    let session = null;
-    let snapshots = null;
-    if (linked) {
-      session = ensureSession(texture, elements);
-      createLayersForDraggedFaces(session, elements, texture);
-      snapshots = captureLayerSnapshotsForRotation(session);
-    }
+    let layers = beginLayerRotation(group);
     let frameOffset = $(this.$refs.frame).offset();
     let pixelSize = UVEditor.getUVPixelSize();
     let centerOnScreen = [
-      faceCenter[0] * pixelSize + frameOffset.left,
-      faceCenter[1] * pixelSize + frameOffset.top
+      group.center[0] * pixelSize + frameOffset.left,
+      group.center[1] * pixelSize + frameOffset.top
     ];
     let lastAngle;
     let originalAngle;
@@ -4618,22 +4633,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
         scope.helper_lines.x = scope.helper_lines.y = -1;
         let rotationStep = 90 * Math.sign(lastAngle - angle);
         cumulativeRotation = (cumulativeRotation + rotationStep + 360) % 360;
-        for (let el of elements) {
-          if (!(el instanceof Cube)) continue;
-          if (!el.getTypeBehavior?.("cube_faces")) continue;
-          for (let fkey of UVEditor.getSelectedFaces(el)) {
-            let face = el.faces[fkey];
-            if (!face) continue;
-            face.rotation = ((face.rotation || 0) + rotationStep + 360) % 360;
-          }
-          el.preview_controller.updateUV(el);
-        }
-        UVEditor.turnMapping();
-        if (group) applyUVGroupRotation(group, cumulativeRotation);
-        if (session && snapshots) {
-          applyLayerRotations(session, snapshots, () => cumulativeRotation);
-          texture.updateLayerChanges(false);
-        }
+        rotateUVGroup(group, layers, cumulativeRotation);
         lastAngle = angle;
         UVEditor.loadData();
         UVEditor.vue.$forceUpdate();
@@ -4647,7 +4647,7 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       window.removeEventListeners(document, "mouseup touchend", stop);
       scope.helper_lines.x = scope.helper_lines.y = -1;
       if (dragging) {
-        if (session) texture.updateLayerChanges(true);
+        layers?.session.texture.updateLayerChanges(true);
         UVEditor.disableAutoUV();
         Undo.finishEdit("Rotate UV");
         setTimeout(() => scope.dragging_uv = false, 10);
@@ -4804,11 +4804,10 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
     });
     let originalRotateFace = vue.rotateFace;
     vue.rotateFace = function(event) {
-      if (shouldUseLinkedMode()) {
-        return hytaleRotateFace.call(this, event, true);
-      }
-      if (isHytaleFormat() && captureUVGroupRotation(UVEditor.getMappableElements())) {
-        return hytaleRotateFace.call(this, event, false);
+      if (isHytaleFormat()) {
+        let group = captureUVGroupRotation();
+        if (group) return hytaleRotateFace.call(this, event, group);
+        if (shouldUseLinkedMode()) return;
       }
       return originalRotateFace.call(this, event);
     };
@@ -4818,63 +4817,63 @@ body.hytale-uv-outline-only #uv_frame .selection_rectangle {
       }
     });
     let rotationSlider = BarItems.uv_rotation;
-    let originalRotate = UVEditor.rotate.bind(UVEditor);
+    let originalRotate = UVEditor.rotate;
     if (rotationSlider) {
       let originalOnBefore = rotationSlider.onBefore;
       let originalOnAfter = rotationSlider.onAfter;
+      let beginSliderRotation = (start, args) => {
+        originalOnBefore?.apply(rotationSlider, args);
+        UVEditor._originalPixels = null;
+        let group = captureUVGroupRotation();
+        sliderRotation = { group, start, layers: group ? beginLayerRotation(group) : null };
+      };
       rotationSlider.onBefore = function(...args) {
-        let group = captureUVGroupRotation(UVEditor.getMappableElements());
-        let rotations = new Set(group?.faces.map(({ face }) => face.rotation || 0));
-        sliderGroupState = group && rotations.size === 1 ? { group, originalRotation: [...rotations][0] } : null;
-        if (shouldUseLinkedMode()) {
-          let texture = UVEditor.vue?.texture;
-          if (!texture) return originalOnBefore?.apply(this, args);
-          originalOnBefore?.apply(this, args);
-          let elements = UVEditor.getMappableElements();
-          let session = ensureSession(texture, elements);
-          createLayersForDraggedFaces(session, elements, texture);
-          layerRotationState = {
-            snapshots: captureLayerSnapshotsForRotation(session),
-            originalRotations: captureCurrentRotations()
-          };
-          UVEditor._originalPixels = null;
-          return;
-        }
-        return originalOnBefore?.apply(this, args);
+        if (!isHytaleFormat()) return originalOnBefore?.apply(this, args);
+        beginSliderRotation(parseInt(rotationSlider.get()) || 0, args);
       };
       rotationSlider.onAfter = function(...args) {
-        sliderGroupState = null;
-        if (layerRotationState && activeSession) {
-          activeSession.texture.updateLayerChanges(true);
-          layerRotationState = null;
-        }
+        sliderRotation?.layers?.session.texture.updateLayerChanges(true);
+        sliderRotation = null;
         return originalOnAfter?.apply(this, args);
+      };
+      UVEditor.rotate = function(...args) {
+        if (args.length || !isHytaleFormat()) return originalRotate.apply(UVEditor, args);
+        if (!sliderRotation) beginSliderRotation(UVEditor.getReferenceFace()?.rotation || 0, []);
+        let { group, start, layers } = sliderRotation;
+        if (!group) return originalRotate.apply(UVEditor, args);
+        let value = parseInt(rotationSlider.get()) || 0;
+        rotateUVGroup(group, layers, value - start);
+        UVEditor.loadData();
+        rotationSlider.set(value);
       };
       track({
         delete() {
           rotationSlider.onBefore = originalOnBefore;
           rotationSlider.onAfter = originalOnAfter;
+          UVEditor.rotate = originalRotate;
         }
       });
     }
-    UVEditor.rotate = function(...args) {
-      originalRotate(...args);
-      let value = parseInt(rotationSlider?.get() || "0");
-      if (sliderGroupState) {
-        applyUVGroupRotation(sliderGroupState.group, value - sliderGroupState.originalRotation);
-        UVEditor.loadData();
+    let originalSetRotation = UVEditor.setRotation;
+    UVEditor.setRotation = function(value) {
+      let group = captureUVGroupRotation();
+      if (!group) return originalSetRotation.call(UVEditor, value);
+      let reference = UVEditor.getReferenceFace();
+      let start = (group.faces.find(({ face }) => face === reference) ?? group.faces[0]).rotation;
+      let texture = UVEditor.texture;
+      let layers = null;
+      if (shouldUseLinkedMode() && texture && Undo.current_save) {
+        Undo.cancelEdit();
+        Undo.initEdit({ elements: UVEditor.getMappableElements(), uv_only: true, bitmap: true, textures: [texture] });
+        layers = beginLayerRotation(group);
       }
-      if (layerRotationState && activeSession) {
-        applyLayerRotations(activeSession, layerRotationState.snapshots, (key) => {
-          let origRot = layerRotationState.originalRotations.get(key) || 0;
-          return (value - origRot + 360) % 360;
-        });
-        activeSession.texture.updateLayerChanges(false);
-      }
+      rotateUVGroup(group, layers, parseInt(String(value)) - start);
+      layers?.session.texture.updateLayerChanges(true);
+      UVEditor.loadData();
     };
     track({
       delete() {
-        UVEditor.rotate = originalRotate;
+        UVEditor.setRotation = originalSetRotation;
       }
     });
     let bakeAction = new Action("hytale_bake_uv_texture", {

@@ -6,6 +6,7 @@ import { FORMAT_IDS, isHytaleFormat } from "../formats";
 import { getBoneAnchor } from "../util";
 import { AttachmentCollection, processAttachmentTextures } from "./texture";
 import { assignCollectionScope } from "./unload";
+import { getOwningAttachment } from "./attach_to";
 
 /**
  * Returns selected groups that are valid for attachment creation:
@@ -13,16 +14,14 @@ import { assignCollectionScope } from "./unload";
  * so that if both a parent and descendant are selected, only the parent is kept.
  */
 export function getSelectedRootGroups(): Group[] {
-	let selected = Group.all.filter(g => g.selected);
-
-	// Exclude groups already in a blockymodel collection
-	selected = selected.filter(g => !Collection.all.some(c => c.export_codec === 'blockymodel' && c.contains(g)));
+	// Selected groups not already in an attachment
+	let groups = Group.all.filter(g => g.selected && !getOwningAttachment(g));
 
 	// Deduplicate: if a parent and its descendant are both selected, keep only the parent
-	return selected.filter(group => {
+	return groups.filter(group => {
 		let parent = group.parent;
 		while (parent instanceof Group) {
-			if (selected.includes(parent)) return false;
+			if (groups.includes(parent)) return false;
 			parent = parent.parent;
 		}
 		return true;

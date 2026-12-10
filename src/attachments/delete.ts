@@ -4,7 +4,7 @@
 import { track } from "../cleanup";
 import { isHytaleFormat } from "../formats";
 import { pushReloadUndo, unwatchCollection } from "./watcher";
-import { releaseDependents } from "./attach_to";
+import { getAllChildrenOf, releaseDependents } from "./attach_to";
 
 /** Replaces the latest undo entries with a single step */
 function joinUndoSteps(entries: UndoEntry[], message: string) {
@@ -29,11 +29,13 @@ export function removeAttachments(collections: Collection[], message: string) {
 	let textures: Texture[] = [];
 	let texture_groups: TextureGroup[] = [];
 
-	for (let collection of collections) {
-		if (collection.export_codec !== 'blockymodel') continue;
-		for (let child of collection.getAllChildren()) {
-			(child instanceof Group ? remove_groups : remove_elements).safePush(child as OutlinerElement);
-		}
+	let attachments = collections.filter(c => c.export_codec === 'blockymodel');
+	// Each node has one owner, so no duplicates
+	for (let child of getAllChildrenOf(attachments)) {
+		if (child instanceof Group) remove_groups.push(child);
+		else if (child instanceof OutlinerElement) remove_elements.push(child);
+	}
+	for (let collection of attachments) {
 		let texture_group = TextureGroup.all.find(tg => tg.name === collection.name);
 		if (texture_group) {
 			textures.safePush(...Texture.all.filter(t => t.group === texture_group.uuid));

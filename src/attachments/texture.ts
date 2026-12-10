@@ -5,6 +5,7 @@ import { CustomMenuItem } from "blockbench-types/generated/interface/menu";
 import { track } from "../cleanup";
 import { FORMAT_IDS, isHytaleFormat } from "../formats";
 import { updateUVSize } from "../texture";
+import { findCollectionOf } from "./attach_to";
 
 export type AttachmentCollection = Collection & {
 	texture: string;
@@ -33,10 +34,6 @@ function isAttachmentTextureGroup(groupUuid: string): boolean {
 	let tg = TextureGroup.all.find(tg => tg.uuid === groupUuid);
 	if (!tg) return false;
 	return Collection.all.some(c => c.name === tg.name && c.export_codec === 'blockymodel');
-}
-
-export function getCollection(cube: Cube): AttachmentCollection | undefined {
-	return Collection.all.find(c => c.contains(cube)) as AttachmentCollection | undefined;
 }
 
 // Clone textures that already belong to another group so each attachment gets its own copy
@@ -74,7 +71,7 @@ export function setupAttachmentTextures() {
 	let originalGetTexture = CubeFace.prototype.getTexture;
 	CubeFace.prototype.getTexture = function(...args) {
 		if (isHytaleFormat()) {
-			let collection = getCollection(this.cube);
+			let collection = findCollectionOf(this.cube) as AttachmentCollection | undefined;
 			if (collection && "texture" in collection) {
 				if (collection.texture) {
 					let texture = Texture.all.find(t => t.uuid == collection.texture);

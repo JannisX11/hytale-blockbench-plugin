@@ -170,10 +170,44 @@ function unwrapFolderDOM(list: HTMLElement) {
     });
 }
 
+// Everything the folder DOM shows, to skip rebuilding it when nothing changed
+function getFolderLayoutKey(sorted: CollectionFolder[]): string {
+    let folderKeys = sorted.map(folder => {
+        let collections = folder.getCollections();
+        let loaded = collections.filter(c => !isUnloaded(c));
+        return [folder.uuid, folder.name, folder.folded, collections.map(c => c.uuid), loaded.length, loaded.some(c => c.getVisibility())];
+    });
+    return JSON.stringify([folderKeys, getUngroupedCollections().map(c => c.uuid)]);
+}
+let renderedLayoutKey = '';
+
+// Whether the list still holds the sets and collections in the order the last rebuild left them
+function folderDOMMatches(list: HTMLElement, sorted: CollectionFolder[]): boolean {
+    let rendered = new Set(Array.from(list.querySelectorAll('li.collection')).map(el => el.getAttribute('uuid')));
+    let uuidsOf = (collections: Collection[]) => collections.map(c => c.uuid).filter(uuid => rendered.has(uuid));
+    let top = Array.from(list.children).filter(el => el.classList.contains(GROUP_CLASS) || el.matches('li.collection'));
+    let ungrouped = uuidsOf(getUngroupedCollections());
+    if (top.length != sorted.length + ungrouped.length) return false;
+
+    for (let i = 0; i < sorted.length; i++) {
+        let group = top[i];
+        let head = group.querySelector(`:scope > .${HEAD_CLASS}`);
+        if (!group.classList.contains(GROUP_CLASS) || head?.getAttribute('data-folder-uuid') !== sorted[i].uuid) return false;
+        let members = Array.from(group.querySelectorAll(`:scope > .${LIST_CLASS} > li.collection`)).map(el => el.getAttribute('uuid'));
+        if (members.join() !== uuidsOf(sorted[i].getCollections()).join()) return false;
+    }
+    return top.slice(sorted.length).map(el => el.getAttribute('uuid')).join() === ungrouped.join();
+}
+
 function injectFolderDOM() {
     if (!isHytaleFormat()) return;
     let list = Panels.collections?.node?.querySelector('#collections_list') as HTMLElement;
     if (!list) return;
+
+    let sorted = folders.slice().sort((a, b) => a.order - b.order);
+    let layoutKey = getFolderLayoutKey(sorted);
+    if (layoutKey === renderedLayoutKey && folderDOMMatches(list, sorted)) return;
+    renderedLayoutKey = layoutKey;
 
     observer?.disconnect();
     unwrapFolderDOM(list);
@@ -183,8 +217,6 @@ function injectFolderDOM() {
     function findEl(uuid: string) {
         return collectionEls.find(el => el.getAttribute('uuid') === uuid) ?? null;
     }
-
-    let sorted = folders.slice().sort((a, b) => a.order - b.order);
 
     for (let i = sorted.length - 1; i >= 0; i--) {
         let group = createFolderGroup(sorted[i], collectionEls);

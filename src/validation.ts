@@ -5,13 +5,14 @@ import { track } from "./cleanup";
 import { FORMAT_IDS } from "./formats";
 import { updateUVSize } from "./texture";
 import { getMainShape } from "./util";
+import { findCollectionOf } from "./attachments/attach_to";
 
 const MAX_NODE_COUNT = 255;
 function getNodeCount() {
     let node_count = 0;
     for (let group of Group.all) {
         if (group.export == false) return;
-        if (Collection.all.find(c => c.contains(group))) continue;
+        if (findCollectionOf(group)) continue;
         node_count++;
         let main_shape = getMainShape(group);
         for (let cube of group.children) {

@@ -98,11 +98,16 @@ export function setupTextureHandling() {
     // First texture on a selected face, else on any face of the selected elements
     function getFirstFaceTexture(): Texture | undefined {
         for (let element of UVEditor.getMappableElements() as Cube[]) {
-            let selected: CubeFace[] = UVEditor.getSelectedFaces(element).map((key: CubeFaceDirection) => element.faces[key]);
-            let texture = [...selected, ...Object.values(element.faces)]
-                .map(face => face.getTexture())
-                .find((tex): tex is Texture => tex instanceof Texture);
+            let texture = getFirstTextureOf(element);
             if (texture) return texture;
+        }
+    }
+    // Runs on every UV editor update: stops at the first textured face, selected faces first, each face once
+    function getFirstTextureOf(element: Cube): Texture | undefined {
+        let keys = new Set([...UVEditor.getSelectedFaces(element), ...Object.keys(element.faces)]);
+        for (let key of keys) {
+            let texture = element.faces[key as CubeFaceDirection]?.getTexture();
+            if (texture instanceof Texture) return texture;
         }
     }
     function isPickStillValid(pick: TexturePick): boolean {

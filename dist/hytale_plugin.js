@@ -133,9 +133,15 @@
     }
     function getFirstFaceTexture() {
       for (let element of UVEditor.getMappableElements()) {
-        let selected2 = UVEditor.getSelectedFaces(element).map((key) => element.faces[key]);
-        let texture = [...selected2, ...Object.values(element.faces)].map((face) => face.getTexture()).find((tex) => tex instanceof Texture);
+        let texture = getFirstTextureOf(element);
         if (texture) return texture;
+      }
+    }
+    function getFirstTextureOf(element) {
+      let keys = /* @__PURE__ */ new Set([...UVEditor.getSelectedFaces(element), ...Object.keys(element.faces)]);
+      for (let key of keys) {
+        let texture = element.faces[key]?.getTexture();
+        if (texture instanceof Texture) return texture;
       }
     }
     function isPickStillValid(pick) {

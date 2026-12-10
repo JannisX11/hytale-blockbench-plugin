@@ -8410,11 +8410,15 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     }
     return originalUVs;
   }
-  function snapshotCanvas(texture) {
+  function createCanvas(width, height) {
     let canvas = document.createElement("canvas");
-    canvas.width = texture.width;
-    canvas.height = texture.height;
-    canvas.getContext("2d").drawImage(texture.canvas, 0, 0);
+    canvas.width = width;
+    canvas.height = height;
+    return [canvas, canvas.getContext("2d", { willReadFrequently: true })];
+  }
+  function snapshotCanvas(texture) {
+    let [canvas, ctx] = createCanvas(texture.width, texture.height);
+    ctx.drawImage(texture.canvas, 0, 0);
     return canvas;
   }
   function sessionFromLayers(texture, source) {
@@ -8667,10 +8671,8 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   function flattenTexture(texture) {
     if (!texture.layers_enabled) return;
     texture.updateLayerChanges(true);
-    let composited = document.createElement("canvas");
-    composited.width = texture.width;
-    composited.height = texture.height;
-    composited.getContext("2d").drawImage(texture.canvas, 0, 0);
+    let [composited, composited_ctx] = createCanvas(texture.width, texture.height);
+    composited_ctx.drawImage(texture.canvas, 0, 0);
     while (texture.layers.length) {
       texture.layers[0].remove(false);
     }
@@ -8700,19 +8702,12 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
   function rotateCanvasByDegrees(source, degrees) {
     let norm = (degrees % 360 + 360) % 360;
     let sw = source.width, sh = source.height;
-    let result = document.createElement("canvas");
-    if (norm === 90 || norm === 270) {
-      result.width = sh;
-      result.height = sw;
-    } else {
-      result.width = sw;
-      result.height = sh;
-    }
+    let quarter = norm === 90 || norm === 270;
+    let [result, ctx] = createCanvas(quarter ? sh : sw, quarter ? sw : sh);
     if (norm === 0) {
-      result.getContext("2d").drawImage(source, 0, 0);
+      ctx.drawImage(source, 0, 0);
       return result;
     }
-    let ctx = result.getContext("2d");
     ctx.translate(result.width / 2, result.height / 2);
     ctx.rotate(-norm * Math.PI / 180);
     ctx.drawImage(source, -sw / 2, -sh / 2);
@@ -8726,10 +8721,8 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         let key = faceKey(el.uuid, fkey);
         let layer = session.faceLayerMap.get(key);
         if (!layer) continue;
-        let canvas = document.createElement("canvas");
-        canvas.width = layer.canvas.width;
-        canvas.height = layer.canvas.height;
-        canvas.getContext("2d").drawImage(layer.canvas, 0, 0);
+        let [canvas, ctx] = createCanvas(layer.canvas.width, layer.canvas.height);
+        ctx.drawImage(layer.canvas, 0, 0);
         snapshots.set(key, { canvas });
       }
     }

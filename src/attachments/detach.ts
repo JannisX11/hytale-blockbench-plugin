@@ -3,15 +3,11 @@
 
 import { track } from "../cleanup";
 import { isHytaleFormat } from "../formats";
-
-/** Finds the blockymodel collection containing a group, if any. */
-function findAttachmentCollection(group: Group): Collection | undefined {
-	return Collection.all.find(c => c.export_codec === 'blockymodel' && c.contains(group));
-}
+import { getOwningAttachment } from "./attach_to";
 
 /** Finds the is_piece wrapper ancestor of a group, or undefined if the group itself is a collection root. */
 function findPieceWrapper(group: Group, collection: Collection): Group | undefined {
-	let current: OutlinerNode = group;
+	let current: OutlinerNode | 'root' = group;
 	while (current instanceof Group) {
 		if ((current as any).is_piece && collection.children.includes(current.uuid)) {
 			return current;
@@ -30,12 +26,12 @@ export function setupDetachFromAttachment() {
 			if (!Modes.edit || !isHytaleFormat()) return false;
 			let group = Group.first_selected;
 			if (!group) return false;
-			return !!findAttachmentCollection(group);
+			return !!getOwningAttachment(group);
 		},
 		click() {
 			let selectedGroups = Group.all.filter(g => g.selected);
 			// Only process groups inside an attachment
-			selectedGroups = selectedGroups.filter(g => findAttachmentCollection(g));
+			selectedGroups = selectedGroups.filter(g => getOwningAttachment(g));
 			if (selectedGroups.length === 0) return;
 
 			// Deduplicate: if parent and child are both selected, keep only the parent
@@ -54,7 +50,7 @@ export function setupDetachFromAttachment() {
 			let affectedCollections: Collection[] = [];
 
 			for (let group of selectedGroups) {
-				let collection = findAttachmentCollection(group)!;
+				let collection = getOwningAttachment(group)!;
 				affectedCollections.safePush(collection);
 				allGroups.safePush(group);
 				group.forEachChild((obj: OutlinerNode) => {
@@ -74,7 +70,7 @@ export function setupDetachFromAttachment() {
 			});
 
 			for (let group of selectedGroups) {
-				let collection = findAttachmentCollection(group)!;
+				let collection = getOwningAttachment(group)!;
 				let wrapper = findPieceWrapper(group, collection);
 
 				if (wrapper && wrapper !== group) {

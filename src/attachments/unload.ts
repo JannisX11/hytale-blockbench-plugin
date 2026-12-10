@@ -8,6 +8,7 @@ import { AttachmentCollection, resolveTexturePath } from "./texture";
 import { unwatchCollection, watchCollection } from "./watcher";
 import { CollectionFolder, scheduleFolderUpdate } from "./collection_folder";
 import { AnimatorStash, parseAttachmentJson, rebuildWithDependents, restoreAnimators, stashAnimators, transferNodeUuids } from "./rebuild";
+import { getAllChildrenOf } from "./attach_to";
 
 type UnloadedCollection = Collection & {
     unloaded: boolean;
@@ -225,12 +226,10 @@ export function toggleCollectionChildVisibility(collections: Collection[]) {
     if (!loaded.length) return;
     let allHidden = loaded.every(c => !c.getVisibility());
     let allElements: OutlinerElement[] = [];
-    for (let c of loaded) {
-        for (let child of c.getAllChildren()) {
-            if (!('visibility' in child) || typeof (child as any).visibility !== 'boolean') continue;
-            (child as any).visibility = allHidden;
-            if (!(child instanceof Group)) allElements.push(child as OutlinerElement);
-        }
+    for (let child of getAllChildrenOf(loaded)) {
+        if (!('visibility' in child) || typeof child.visibility !== 'boolean') continue;
+        child.visibility = allHidden;
+        if (child instanceof OutlinerElement) allElements.push(child);
     }
     Canvas.updateView({ elements: allElements, element_aspects: { visibility: true } });
 }
@@ -243,18 +242,19 @@ export function syncUnloadButtons() {
         let el = list.querySelector(`[uuid="${collection.uuid}"]`) as HTMLElement;
         if (!el) continue;
 
+        // Writes only on change: this runs on every selection, and each write wakes the collections observers
         let unloaded = isUnloaded(collection);
-        if (unloaded) el.setAttribute(UNLOADED_ATTR, '');
-        else el.removeAttribute(UNLOADED_ATTR);
+        el.toggleAttribute(UNLOADED_ATTR, unloaded);
 
         if (collection.export_codec !== 'blockymodel') continue;
 
-        el.style.setProperty('--color-scope', 'transparent', 'important');
+        if (el.style.getPropertyValue('--color-scope') !== 'transparent') el.style.setProperty('--color-scope', 'transparent', 'important');
 
         let existing = el.querySelector('.hytale_unload_btn');
         if (existing) {
             let icon = existing.querySelector('i')!;
-            icon.textContent = unloaded ? 'download' : 'eject';
+            let name = unloaded ? 'download' : 'eject';
+            if (icon.textContent !== name) icon.textContent = name;
             continue;
         }
 

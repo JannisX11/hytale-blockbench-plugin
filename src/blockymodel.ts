@@ -8,7 +8,7 @@ import { FORMAT_IDS } from "./formats"
 import { cubeIsQuad, getBoneAnchor, getMainShape, isGamePiece, isPieceNode, qualifiesAsMainShape } from "./util"
 import { markSelfWrite } from "./attachments/watcher"
 import { isUnloaded } from "./attachments/unload"
-import { getAttachChain, getOwningAttachment } from "./attachments/attach_to"
+import { getAttachChain, getAttachmentOwners, getOwningAttachment } from "./attachments/attach_to"
 import { isHeld } from "./attachments/held"
 import { BlockymodelAttachment, BlockymodelFolder, compileAttachmentList, loadAttachmentList } from "./attachments/attachment_list"
 
@@ -262,6 +262,8 @@ export function setupBlockymodelCodec(): Codec {
 				lod: 'auto'
 			}
 			let node_id = 1;
+			// Compiling doesn't change the outliner, so ownership is resolved once
+			const owners = getAttachmentOwners();
 
 			let formatVector = (input: ArrayVector3) => {
 				return new oneLiner({
@@ -379,7 +381,7 @@ export function setupBlockymodelCodec(): Codec {
 			}
 
 			function isAttachedPiece(group: Group): group is AttachedPiece {
-				return !!options.attachment && !isHeld(options.attachment) && isGamePiece(group) && group.parent instanceof Group && !options.attachment.contains(group.parent);
+				return !!options.attachment && !isHeld(options.attachment) && isGamePiece(group) && group.parent instanceof Group && owners.get(group.parent) !== options.attachment;
 			}
 			// A held root shows its in-hand placement, the file keeps its own transform
 			function isHeldRoot(group: Group): group is AttachedPiece {
@@ -389,7 +391,7 @@ export function setupBlockymodelCodec(): Codec {
 			function getFileParent(group: Group): Group | undefined {
 				let parent = OutlinerNode.uuids[(group as AttachedPiece).file_parent];
 				if (!options.attachment || !(parent instanceof Group) || parent === group.parent) return;
-				if (getOwningAttachment(parent) !== options.attachment) return;
+				if (owners.get(parent) !== options.attachment) return;
 				for (let node: OutlinerNode | 'root' = parent; node instanceof Group; node = node.parent) {
 					if (!node.export || node === group) return;
 				}
@@ -403,7 +405,7 @@ export function setupBlockymodelCodec(): Codec {
 				// Check the Export toggle immediately
     			if (!element.export) return undefined;
 				// Attachment nodes belong to their own file, also when nested in another attachment
-				if (getOwningAttachment(element) !== options.attachment) return undefined;
+				if (owners.get(element) !== options.attachment) return undefined;
 				let attached_piece = element instanceof Group && isAttachedPiece(element);
 				let filed_piece = element instanceof Group && !!getFileParent(element);
 				// The game cancels a held root's own transform, so edits to it can't be saved
@@ -532,14 +534,16 @@ export function setupBlockymodelCodec(): Codec {
 					if (!isGamePiece(group) || !attach_targets.has(name)) attach_targets.set(name, group);
 				};
 				let own_collection = Collection.all.find(c => c.export_codec == 'blockymodel' && c.name == args.attachment);
+				// Read before this parse adds nodes, so ownership is resolved once
+				let owners = getAttachmentOwners();
 				for (let group of existing_groups) {
-					if (!getOwningAttachment(group)) register(group, group.name);
+					if (!owners.has(group)) register(group, group.name);
 				}
 				for (let collection of getAttachChain(own_collection)) {
 					for (let group of existing_groups) {
-						if (!collection.contains(group)) continue;
+						if (owners.get(group) !== collection) continue;
 						// Pieces bound to a bone are merged into it
-						if (isGamePiece(group) && group.parent instanceof Group && !collection.contains(group.parent)) continue;
+						if (isGamePiece(group) && group.parent instanceof Group && owners.get(group.parent) !== collection) continue;
 						register(group, group.name.replace(/^.+:/, ''));
 					}
 				}

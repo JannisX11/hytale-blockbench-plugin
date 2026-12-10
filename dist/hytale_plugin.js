@@ -144,459 +144,6 @@
     }
   }
 
-  // src/attachments/texture.ts
-  function cloneTexture(tex) {
-    let copy = tex.getSaveCopy();
-    delete copy.path;
-    delete copy.uuid;
-    let cloned = new Texture(copy);
-    cloned.convertToInternal(tex.getDataURL());
-    cloned.load();
-    let sourcePath = tex.path || tex.source_path;
-    if (sourcePath) cloned.source_path = sourcePath;
-    return cloned;
-  }
-  function resolveTexturePath(tex) {
-    if (tex.path) return tex.path;
-    if (tex.source_path) return tex.source_path;
-    let source = Texture.all.find((s) => s.name === tex.name && s.path && s.uuid !== tex.uuid);
-    return source?.path || "";
-  }
-  function isAttachmentTextureGroup(groupUuid) {
-    let tg = TextureGroup.all.find((tg2) => tg2.uuid === groupUuid);
-    if (!tg) return false;
-    return Collection.all.some((c) => c.name === tg.name && c.export_codec === "blockymodel");
-  }
-  function getCollection(cube) {
-    return Collection.all.find((c) => c.contains(cube));
-  }
-  function processAttachmentTextures(attachmentName, newTextures, fileName = attachmentName) {
-    let textureGroup = new TextureGroup({ name: attachmentName });
-    textureGroup.folded = true;
-    textureGroup.add();
-    if (newTextures.length === 0) return "";
-    for (let i = 0; i < newTextures.length; i++) {
-      let tex = newTextures[i];
-      if (tex.group && tex.group !== textureGroup.uuid) {
-        let cloned = cloneTexture(tex);
-        cloned.add(false);
-        tex = cloned;
-        newTextures[i] = cloned;
-      }
-      tex.group = textureGroup.uuid;
-      updateUVSize(tex);
-    }
-    let texture = newTextures.find((t) => t.name.startsWith(fileName)) ?? newTextures[0];
-    return texture.uuid;
-  }
-  function setupAttachmentTextures() {
-    let textureProperty = new Property(Collection, "string", "texture", {
-      condition: { formats: FORMAT_IDS }
-    });
-    track(textureProperty);
-    let originalGetTexture = CubeFace.prototype.getTexture;
-    CubeFace.prototype.getTexture = function(...args) {
-      if (isHytaleFormat()) {
-        let collection = getCollection(this.cube);
-        if (collection && "texture" in collection) {
-          if (collection.texture) {
-            let texture = Texture.all.find((t) => t.uuid == collection.texture);
-            if (texture) return texture;
-          }
-          return null;
-        }
-        if (this.texture == null) return null;
-        return Texture.getDefault();
-      }
-      return originalGetTexture.call(this, ...args);
-    };
-    track({
-      delete() {
-        CubeFace.prototype.getTexture = originalGetTexture;
-      }
-    });
-    let isDedupRemove = false;
-    let originalFromPath = Texture.prototype.fromPath;
-    Texture.prototype.fromPath = function(...args) {
-      if (isHytaleFormat()) {
-        isDedupRemove = true;
-        try {
-          return originalFromPath.apply(this, args);
-        } finally {
-          isDedupRemove = false;
-        }
-      }
-      return originalFromPath.apply(this, args);
-    };
-    track({
-      delete() {
-        Texture.prototype.fromPath = originalFromPath;
-      }
-    });
-    let originalRemove = Texture.prototype.remove;
-    Texture.prototype.remove = function(...args) {
-      if (isDedupRemove && this.group && isAttachmentTextureGroup(this.group)) {
-        return;
-      }
-      return originalRemove.apply(this, args);
-    };
-    track({
-      delete() {
-        Texture.prototype.remove = originalRemove;
-      }
-    });
-    let originalAdd = Texture.prototype.add;
-    Texture.prototype.add = function(...args) {
-      if (isHytaleFormat() && this.path) {
-        let savedPath = this.path;
-        this.path = "";
-        let result = originalAdd.apply(this, args);
-        this.path = savedPath;
-        return result;
-      }
-      return originalAdd.apply(this, args);
-    };
-    track({
-      delete() {
-        Texture.prototype.add = originalAdd;
-      }
-    });
-    let assignTexture = {
-      id: "set_texture",
-      name: "menu.cube.texture",
-      icon: "collections",
-      condition: { formats: FORMAT_IDS },
-      children(context) {
-        function applyTexture(textureValue, undoMessage) {
-          Undo.initEdit({ collections: Collection.selected });
-          for (let collection of Collection.selected) {
-            collection.texture = textureValue;
-          }
-          Undo.finishEdit(undoMessage);
-          Canvas.updateAllFaces();
-        }
-        let arr = [
-          {
-            icon: "crop_square",
-            name: Format.single_texture_default ? "menu.cube.texture.default" : "menu.cube.texture.blank",
-            click() {
-              applyTexture("", "Unassign texture from collection");
-            }
-          }
-        ];
-        Texture.all.forEach((t) => {
-          arr.push({
-            name: t.name,
-            icon: t.img,
-            marked: t.uuid == context.texture,
-            click() {
-              applyTexture(t.uuid, "Apply texture to collection");
-            }
-          });
-        });
-        return arr;
-      }
-    };
-    Collection.menu.addAction(assignTexture);
-    track({
-      delete() {
-        Collection.menu.removeAction("set_texture");
-      }
-    });
-    let cloneKeybind = new KeybindItem("hytale_clone_texture_modifier", {
-      name: "Duplicate Texture on Drop",
-      description: "Hold this key while dropping a texture to duplicate it instead of moving",
-      keybind: new Keybind({ key: 18 }),
-      category: "textures"
-    });
-    track(cloneKeybind);
-    let cloneModifierHeld = false;
-    function onCloneKeyDown(e) {
-      let kb = cloneKeybind.keybind;
-      if (e.keyCode === kb.key || e.key === "Alt" && (kb.key === 18 || kb.alt)) {
-        cloneModifierHeld = true;
-      }
-    }
-    function onCloneKeyUp(e) {
-      let kb = cloneKeybind.keybind;
-      if (e.keyCode === kb.key || e.key === "Alt" && (kb.key === 18 || kb.alt)) {
-        cloneModifierHeld = false;
-      }
-    }
-    document.addEventListener("keydown", onCloneKeyDown, true);
-    document.addEventListener("keyup", onCloneKeyUp, true);
-    track({ delete() {
-      document.removeEventListener("keydown", onCloneKeyDown, true);
-      document.removeEventListener("keyup", onCloneKeyUp, true);
-    } });
-    let pendingCloneFixups = [];
-    let finishEditListener = Blockbench.on("finish_edit", (event) => {
-      try {
-        if (!isHytaleFormat() || !cloneModifierHeld) return;
-        let aspects = event.aspects;
-        let beforeSave = Undo.current_save;
-        if (!beforeSave?.textures || !aspects?.textures) return;
-        let clones = [];
-        for (let tex of aspects.textures) {
-          let saved = beforeSave.textures[tex.uuid];
-          if (!saved) continue;
-          let oldGroup = saved.group;
-          if (!oldGroup || oldGroup === tex.group) continue;
-          if (!isAttachmentTextureGroup(oldGroup)) continue;
-          let targetGroup = tex.group;
-          tex.group = oldGroup;
-          let cloned = cloneTexture(tex);
-          cloned.group = targetGroup;
-          cloned.add(false);
-          clones.push(cloned);
-          pendingCloneFixups.push(cloned);
-        }
-        if (clones.length) {
-          aspects.textures.push(...clones);
-          Canvas.updateLayeredTextures();
-        }
-      } catch (e) {
-        console.error("[Hytale] texture clone error:", e);
-      }
-    });
-    track(finishEditListener);
-    let finishedEditListener = Blockbench.on("finished_edit", (event) => {
-      if (!isHytaleFormat()) return;
-      for (let clone of pendingCloneFixups) {
-        if (Texture.all.includes(clone)) {
-          clone.saved = true;
-        }
-      }
-      pendingCloneFixups.length = 0;
-      let aspects = event.aspects;
-      if (!aspects?.textures) return;
-      for (let tex of aspects.textures) {
-        if (!tex.group || !isAttachmentTextureGroup(tex.group)) continue;
-        let tg = TextureGroup.all.find((tg2) => tg2.uuid === tex.group);
-        if (!tg) continue;
-        let collection = Collection.all.find((c) => c.name === tg.name && c.export_codec === "blockymodel");
-        if (!collection || collection.texture) continue;
-        collection.texture = tex.uuid;
-        Canvas.updateAllFaces();
-      }
-    });
-    track(finishedEditListener);
-  }
-
-  // src/attachments/rebuild.ts
-  function parseAttachmentJson(collection, json, path) {
-    let held = detectHeld(json, path);
-    setHeld(collection, held);
-    let result = Codecs.blockymodel.parse(json, path, { attachment: collection.name, held });
-    let new_groups = result.new_groups;
-    let root_groups = new_groups.filter((group) => !new_groups.includes(group.parent));
-    collection.extend({ children: root_groups.map((g) => g.uuid) }).add();
-    assignCollectionScope(collection);
-  }
-  function transferNodeUuids(from, to) {
-    let by_path = /* @__PURE__ */ new Map();
-    let by_name = /* @__PURE__ */ new Map();
-    let baseName = (node) => node.name.replace(/--C\d+$/, "");
-    let collect = (nodes, path) => {
-      for (let node of nodes ?? []) {
-        let key = path + "/" + baseName(node);
-        by_path.set(key, [...by_path.get(key) ?? [], node]);
-        by_name.set(baseName(node), [...by_name.get(baseName(node)) ?? [], node]);
-        collect(node.children, key);
-      }
-    };
-    collect(from.nodes, "");
-    let used = /* @__PURE__ */ new Set();
-    let sameKind = (a, b) => !!a.shape?.settings?.isStaticBox == !!b.shape?.settings?.isStaticBox;
-    let copy = (source, node) => {
-      used.add(source);
-      node.uuid = source.uuid;
-      node.shapeUuid = source.shapeUuid;
-      if (!node.shape) return;
-      node.fileHidden = node.shape.visible == false;
-      node.groupVisible = source.groupVisible ?? true;
-      let shape_visible = source.shape?.visible != false;
-      if (shape_visible == !!source.fileHidden) node.shape.visible = shape_visible;
-    };
-    let unmatched = [];
-    let assign = (nodes, path) => {
-      for (let node of nodes ?? []) {
-        let key = path + "/" + baseName(node);
-        let source = by_path.get(key)?.find((c) => !used.has(c) && sameKind(c, node));
-        if (source) copy(source, node);
-        else unmatched.push(node);
-        assign(node.children, key);
-      }
-    };
-    assign(to.nodes, "");
-    for (let node of unmatched) {
-      let candidates = by_name.get(baseName(node))?.filter((c) => !used.has(c) && sameKind(c, node));
-      if (candidates?.length === 1) copy(candidates[0], node);
-    }
-  }
-  function stashAnimators() {
-    let stash = [];
-    for (let animation of Animator.animations) {
-      for (let uuid in animation.animators) stash.push([animation, uuid, animation.animators[uuid]]);
-    }
-    return stash;
-  }
-  function restoreAnimators(stash) {
-    for (let [animation, uuid, animator] of stash) {
-      if (!animation.animators[uuid] && OutlinerNode.uuids[uuid]) animation.animators[uuid] = animator;
-    }
-  }
-  function rebuildWithDependents(collection, rebuild) {
-    let animators = stashAnimators();
-    let dependents = getAttachDependents(collection).filter((c) => !isUnloaded(c));
-    let snapshots = dependents.map((c) => Codecs.blockymodel.compile({ attachment: c, raw: true, uuids: true }));
-    for (let dependent of dependents.slice().reverse()) {
-      for (let child of dependent.getChildren()) child.remove();
-    }
-    rebuild();
-    dependents.forEach((dependent, i) => parseAttachmentJson(dependent, snapshots[i], dependent.export_path));
-    restoreAnimators(animators);
-    Canvas.updateAllFaces();
-  }
-  function reparseAttachment(collection, change, json) {
-    if (isUnloaded(collection)) return change?.();
-    rebuildWithDependents(collection, () => {
-      json ??= Codecs.blockymodel.compile({ attachment: collection, raw: true, uuids: true });
-      for (let child of collection.getChildren()) child.remove();
-      change?.();
-      parseAttachmentJson(collection, json, collection.export_path);
-    });
-  }
-
-  // src/attachments/attach_to.ts
-  function getAttachments() {
-    return Collection.all.filter((c) => c.export_codec === "blockymodel");
-  }
-  function getOwningAttachment(node) {
-    let attachments = getAttachments();
-    let current = node;
-    while (current instanceof OutlinerNode) {
-      let uuid = current.uuid;
-      let owner = attachments.find((c) => c.children.includes(uuid));
-      if (owner) return owner;
-      current = current.parent;
-    }
-    if (node.parent !== "root" || !node.scope) return;
-    return attachments.find((c) => c.scope == node.scope);
-  }
-  function getAttachParent(collection) {
-    let uuid = collection.attach_to;
-    return uuid ? Collection.all.find((c) => c.uuid === uuid) : void 0;
-  }
-  function getAttachChain(collection) {
-    let chain = [];
-    let parent = collection && getAttachParent(collection);
-    while (parent && parent !== collection && !chain.includes(parent)) {
-      chain.unshift(parent);
-      parent = getAttachParent(parent);
-    }
-    return chain;
-  }
-  function getAttachDependents(collection) {
-    let dependents = [];
-    let queue = [collection];
-    while (queue.length) {
-      let current = queue.shift();
-      for (let child of Collection.all) {
-        if (child === collection || dependents.includes(child) || getAttachParent(child) !== current) continue;
-        dependents.push(child);
-        queue.push(child);
-      }
-    }
-    return dependents;
-  }
-  function applyAttachParents(records) {
-    for (let [uuid, parent_uuid] of records) {
-      let collection = Collection.all.find((c) => c.uuid === uuid);
-      if (!collection || collection.attach_to === parent_uuid) continue;
-      reparseAttachment(collection, () => {
-        collection.attach_to = parent_uuid;
-      });
-    }
-  }
-  function setAttachParents(changes, message = "Change attachment parent") {
-    changes = changes.filter(([collection, parent]) => getAttachParent(collection) !== parent);
-    if (!changes.length) return;
-    let before = changes.map(([collection]) => [collection.uuid, collection.attach_to ?? ""]);
-    let after = changes.map(([collection, parent]) => [collection.uuid, parent?.uuid ?? ""]);
-    applyAttachParents(after);
-    pushReloadUndo(before, after, message, applyAttachParents);
-  }
-  function releaseDependents(removed) {
-    let changes = [];
-    for (let collection of Collection.all) {
-      if (removed.includes(collection)) continue;
-      let parent = getAttachParent(collection);
-      if (!parent || !removed.includes(parent)) continue;
-      while (parent && removed.includes(parent)) parent = getAttachParent(parent);
-      changes.push([collection, parent]);
-    }
-    setAttachParents(changes, "Release attached attachments");
-  }
-  function setupAttachTo() {
-    let attach_to_property = new Property(Collection, "string", "attach_to", {
-      default: "",
-      condition: { formats: FORMAT_IDS }
-    });
-    track(attach_to_property);
-    let original_contains = Collection.prototype.contains;
-    let original_get_children = Collection.prototype.getChildren;
-    let original_get_all_children = Collection.prototype.getAllChildren;
-    let isAttachment = (collection) => isHytaleFormat() && collection.export_codec === "blockymodel";
-    Collection.prototype.contains = function(node) {
-      if (!isAttachment(this)) return original_contains.call(this, node);
-      return getOwningAttachment(node) === this;
-    };
-    Collection.prototype.getChildren = function() {
-      if (!isAttachment(this)) return original_get_children.call(this);
-      return this.children.map((uuid) => OutlinerNode.uuids[uuid]).filter(Boolean);
-    };
-    Collection.prototype.getAllChildren = function() {
-      if (!isAttachment(this)) return original_get_all_children.call(this);
-      return Outliner.nodes.filter((node) => getOwningAttachment(node) === this);
-    };
-    track({
-      delete() {
-        Collection.prototype.contains = original_contains;
-        Collection.prototype.getChildren = original_get_children;
-        Collection.prototype.getAllChildren = original_get_all_children;
-      }
-    });
-    let attach_to_menu = {
-      id: "hytale_attach_to",
-      name: "Attach To",
-      icon: "link",
-      condition: () => Collection.selected.length == 1 && Collection.selected[0].export_codec === "blockymodel" && !isUnloaded(Collection.selected[0]),
-      children() {
-        let collection = Collection.selected[0];
-        let current = getAttachParent(collection);
-        let excluded = [collection, ...getAttachDependents(collection)];
-        let entry = (name, target) => ({
-          name,
-          icon: current === target ? "radio_button_checked" : "radio_button_unchecked",
-          click: () => setAttachParents([[collection, target]])
-        });
-        let items = [entry("Main Model", void 0)];
-        for (let candidate of getAttachments()) {
-          if (excluded.includes(candidate)) continue;
-          items.push(entry(candidate.name, candidate));
-        }
-        return items;
-      }
-    };
-    Collection.menu.addAction(attach_to_menu, "#settings");
-    track({
-      delete() {
-        Collection.menu.removeAction("hytale_attach_to");
-      }
-    });
-  }
-
   // src/attachments/held.ts
   function isHeld(collection) {
     return collection.held === true;
@@ -646,63 +193,47 @@
     let b = parseInt(hex.slice(5, 7), 16);
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
+  function getMarker(collection) {
+    let colorIndex = collection.color;
+    return colorIndex != null && colorIndex >= 0 ? markerColors[colorIndex % markerColors.length] : null;
+  }
+  function setStyle(el, property, value) {
+    if (el.style.getPropertyValue(property) === value) return;
+    if (value) el.style.setProperty(property, value);
+    else el.style.removeProperty(property);
+  }
   function applyCollectionColors() {
     if (!isHytaleFormat()) return;
     const outlinerPanel = Panels.outliner?.node;
     if (outlinerPanel) {
-      outlinerPanel.querySelectorAll(`.${SCOPE_CLASS}`).forEach((el) => {
-        el.style.removeProperty(COLOR_VAR);
-        el.style.removeProperty(BORDER_VAR);
-        el.classList.remove(SCOPE_CLASS, COLOR_CLASS);
-      });
+      let owners = getAttachmentOwners();
+      for (let li of outlinerPanel.querySelectorAll("li.outliner_node")) {
+        let obj = li.querySelector(":scope > .outliner_object");
+        if (!obj) continue;
+        let node = OutlinerNode.uuids[li.id];
+        let owner = node && owners.get(node);
+        let marker = owner && getMarker(owner);
+        obj.classList.toggle(SCOPE_CLASS, !!owner);
+        obj.classList.toggle(COLOR_CLASS, !!marker);
+        setStyle(obj, COLOR_VAR, marker && !minimalColoring ? hexToRgba(marker.pastel, 0.12) : "");
+        setStyle(obj, BORDER_VAR, marker ? marker.standard : "");
+      }
     }
     const collectionsPanel = Panels.collections?.node;
     if (collectionsPanel) {
-      collectionsPanel.querySelectorAll(`.${SCOPE_CLASS}`).forEach((el) => {
-        el.style.removeProperty(BORDER_VAR);
-        el.classList.remove(SCOPE_CLASS, COLOR_CLASS);
-      });
-      collectionsPanel.querySelectorAll(".hytale_collection_icon_colored").forEach((el) => {
-        el.style.removeProperty("color");
-        el.classList.remove("hytale_collection_icon_colored");
-      });
-    }
-    for (let collection of Collection.all) {
-      if (collection.export_codec !== "blockymodel") continue;
-      let colorIndex = collection.color;
-      let hasColor = colorIndex != null && colorIndex >= 0;
-      let marker = hasColor ? markerColors[colorIndex % markerColors.length] : null;
-      if (outlinerPanel) {
-        for (let child of collection.getAllChildren()) {
-          let li = outlinerPanel.querySelector(`[id="${child.uuid}"]`);
-          if (!li) continue;
-          let obj = li.querySelector(":scope > .outliner_object");
-          if (!obj) continue;
-          obj.classList.add(SCOPE_CLASS);
-          if (marker) {
-            if (!minimalColoring) obj.style.setProperty(COLOR_VAR, hexToRgba(marker.pastel, 0.12));
-            obj.style.setProperty(BORDER_VAR, marker.standard);
-            obj.classList.add(COLOR_CLASS);
-          }
-        }
-      }
-      if (collectionsPanel) {
-        let li = collectionsPanel.querySelector(`[uuid="${collection.uuid}"]`);
-        if (li) {
-          li.classList.add(SCOPE_CLASS);
-          let type_icon = li.querySelector(":scope > i.material-icons");
-          let type = isHeld(collection) ? "pan_tool" : "checkroom";
-          if (type_icon && type_icon.textContent !== type) type_icon.textContent = type;
-          if (marker) {
-            li.style.setProperty(BORDER_VAR, marker.standard);
-            li.classList.add(COLOR_CLASS);
-            let icon = li.querySelector(":scope > i.material-icons");
-            if (icon) {
-              icon.style.color = marker.standard;
-              icon.classList.add("hytale_collection_icon_colored");
-            }
-          }
-        }
+      for (let li of collectionsPanel.querySelectorAll("li.collection")) {
+        let collection = Collection.all.find((c) => c.uuid === li.getAttribute("uuid"));
+        let attachment = collection?.export_codec === "blockymodel" ? collection : void 0;
+        let marker = attachment && getMarker(attachment);
+        li.classList.toggle(SCOPE_CLASS, !!attachment);
+        li.classList.toggle(COLOR_CLASS, !!marker);
+        setStyle(li, BORDER_VAR, marker ? marker.standard : "");
+        let icon = li.querySelector(":scope > i.material-icons");
+        if (!icon) continue;
+        let type = attachment && (isHeld(attachment) ? "pan_tool" : "checkroom");
+        if (type && icon.textContent !== type) icon.textContent = type;
+        icon.classList.toggle("hytale_collection_icon_colored", !!marker);
+        setStyle(icon, "color", marker ? marker.standard : "");
       }
     }
   }
@@ -841,11 +372,12 @@
     let remove_groups = [];
     let textures = [];
     let texture_groups = [];
-    for (let collection of collections) {
-      if (collection.export_codec !== "blockymodel") continue;
-      for (let child of collection.getAllChildren()) {
-        (child instanceof Group ? remove_groups : remove_elements).safePush(child);
-      }
+    let attachments = collections.filter((c) => c.export_codec === "blockymodel");
+    for (let child of getAllChildrenOf(attachments)) {
+      if (child instanceof Group) remove_groups.push(child);
+      else if (child instanceof OutlinerElement) remove_elements.push(child);
+    }
+    for (let collection of attachments) {
       let texture_group = TextureGroup.all.find((tg) => tg.name === collection.name);
       if (texture_group) {
         textures.safePush(...Texture.all.filter((t) => t.group === texture_group.uuid));
@@ -1023,17 +555,44 @@
       group.remove();
     });
   }
+  function getFolderLayoutKey(sorted) {
+    let folderKeys = sorted.map((folder) => {
+      let collections = folder.getCollections();
+      let loaded = collections.filter((c) => !isUnloaded(c));
+      return [folder.uuid, folder.name, folder.folded, collections.map((c) => c.uuid), loaded.length, loaded.some((c) => c.getVisibility())];
+    });
+    return JSON.stringify([folderKeys, getUngroupedCollections().map((c) => c.uuid)]);
+  }
+  var renderedLayoutKey = "";
+  function folderDOMMatches(list2, sorted) {
+    let rendered = new Set(Array.from(list2.querySelectorAll("li.collection")).map((el) => el.getAttribute("uuid")));
+    let uuidsOf = (collections) => collections.map((c) => c.uuid).filter((uuid) => rendered.has(uuid));
+    let top = Array.from(list2.children).filter((el) => el.classList.contains(GROUP_CLASS) || el.matches("li.collection"));
+    let ungrouped = uuidsOf(getUngroupedCollections());
+    if (top.length != sorted.length + ungrouped.length) return false;
+    for (let i = 0; i < sorted.length; i++) {
+      let group = top[i];
+      let head = group.querySelector(`:scope > .${HEAD_CLASS}`);
+      if (!group.classList.contains(GROUP_CLASS) || head?.getAttribute("data-folder-uuid") !== sorted[i].uuid) return false;
+      let members = Array.from(group.querySelectorAll(`:scope > .${LIST_CLASS} > li.collection`)).map((el) => el.getAttribute("uuid"));
+      if (members.join() !== uuidsOf(sorted[i].getCollections()).join()) return false;
+    }
+    return top.slice(sorted.length).map((el) => el.getAttribute("uuid")).join() === ungrouped.join();
+  }
   function injectFolderDOM() {
     if (!isHytaleFormat()) return;
     let list2 = Panels.collections?.node?.querySelector("#collections_list");
     if (!list2) return;
+    let sorted = folders.slice().sort((a, b) => a.order - b.order);
+    let layoutKey = getFolderLayoutKey(sorted);
+    if (layoutKey === renderedLayoutKey && folderDOMMatches(list2, sorted)) return;
+    renderedLayoutKey = layoutKey;
     observer?.disconnect();
     unwrapFolderDOM(list2);
     let collectionEls = Array.from(list2.querySelectorAll(":scope > li.collection"));
     function findEl(uuid) {
       return collectionEls.find((el) => el.getAttribute("uuid") === uuid) ?? null;
     }
-    let sorted = folders.slice().sort((a, b) => a.order - b.order);
     for (let i = sorted.length - 1; i >= 0; i--) {
       let group = createFolderGroup(sorted[i], collectionEls);
       list2.prepend(group);
@@ -1354,6 +913,91 @@
     });
   }
 
+  // src/attachments/rebuild.ts
+  function parseAttachmentJson(collection, json, path) {
+    let held = detectHeld(json, path);
+    setHeld(collection, held);
+    let result = Codecs.blockymodel.parse(json, path, { attachment: collection.name, held });
+    let new_groups = result.new_groups;
+    let root_groups = new_groups.filter((group) => !new_groups.includes(group.parent));
+    collection.extend({ children: root_groups.map((g) => g.uuid) }).add();
+    assignCollectionScope(collection);
+  }
+  function transferNodeUuids(from, to) {
+    let by_path = /* @__PURE__ */ new Map();
+    let by_name = /* @__PURE__ */ new Map();
+    let baseName = (node) => node.name.replace(/--C\d+$/, "");
+    let collect = (nodes, path) => {
+      for (let node of nodes ?? []) {
+        let key = path + "/" + baseName(node);
+        by_path.set(key, [...by_path.get(key) ?? [], node]);
+        by_name.set(baseName(node), [...by_name.get(baseName(node)) ?? [], node]);
+        collect(node.children, key);
+      }
+    };
+    collect(from.nodes, "");
+    let used = /* @__PURE__ */ new Set();
+    let sameKind = (a, b) => !!a.shape?.settings?.isStaticBox == !!b.shape?.settings?.isStaticBox;
+    let copy = (source, node) => {
+      used.add(source);
+      node.uuid = source.uuid;
+      node.shapeUuid = source.shapeUuid;
+      if (!node.shape) return;
+      node.fileHidden = node.shape.visible == false;
+      node.groupVisible = source.groupVisible ?? true;
+      let shape_visible = source.shape?.visible != false;
+      if (shape_visible == !!source.fileHidden) node.shape.visible = shape_visible;
+    };
+    let unmatched = [];
+    let assign = (nodes, path) => {
+      for (let node of nodes ?? []) {
+        let key = path + "/" + baseName(node);
+        let source = by_path.get(key)?.find((c) => !used.has(c) && sameKind(c, node));
+        if (source) copy(source, node);
+        else unmatched.push(node);
+        assign(node.children, key);
+      }
+    };
+    assign(to.nodes, "");
+    for (let node of unmatched) {
+      let candidates = by_name.get(baseName(node))?.filter((c) => !used.has(c) && sameKind(c, node));
+      if (candidates?.length === 1) copy(candidates[0], node);
+    }
+  }
+  function stashAnimators() {
+    let stash = [];
+    for (let animation of Animator.animations) {
+      for (let uuid in animation.animators) stash.push([animation, uuid, animation.animators[uuid]]);
+    }
+    return stash;
+  }
+  function restoreAnimators(stash) {
+    for (let [animation, uuid, animator] of stash) {
+      if (!animation.animators[uuid] && OutlinerNode.uuids[uuid]) animation.animators[uuid] = animator;
+    }
+  }
+  function rebuildWithDependents(collection, rebuild) {
+    let animators = stashAnimators();
+    let dependents = getAttachDependents(collection).filter((c) => !isUnloaded(c));
+    let snapshots = dependents.map((c) => Codecs.blockymodel.compile({ attachment: c, raw: true, uuids: true }));
+    for (let dependent of dependents.slice().reverse()) {
+      for (let child of dependent.getChildren()) child.remove();
+    }
+    rebuild();
+    dependents.forEach((dependent, i) => parseAttachmentJson(dependent, snapshots[i], dependent.export_path));
+    restoreAnimators(animators);
+    Canvas.updateAllFaces();
+  }
+  function reparseAttachment(collection, change, json) {
+    if (isUnloaded(collection)) return change?.();
+    rebuildWithDependents(collection, () => {
+      json ??= Codecs.blockymodel.compile({ attachment: collection, raw: true, uuids: true });
+      for (let child of collection.getChildren()) child.remove();
+      change?.();
+      parseAttachmentJson(collection, json, collection.export_path);
+    });
+  }
+
   // src/attachments/unload.ts
   var unloadedStates = /* @__PURE__ */ new Map();
   var UNLOADED_ATTR = "data-hytale-unloaded";
@@ -1529,12 +1173,10 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     if (!loaded.length) return;
     let allHidden = loaded.every((c) => !c.getVisibility());
     let allElements = [];
-    for (let c of loaded) {
-      for (let child of c.getAllChildren()) {
-        if (!("visibility" in child) || typeof child.visibility !== "boolean") continue;
-        child.visibility = allHidden;
-        if (!(child instanceof Group)) allElements.push(child);
-      }
+    for (let child of getAllChildrenOf(loaded)) {
+      if (!("visibility" in child) || typeof child.visibility !== "boolean") continue;
+      child.visibility = allHidden;
+      if (child instanceof OutlinerElement) allElements.push(child);
     }
     Canvas.updateView({ elements: allElements, element_aspects: { visibility: true } });
   }
@@ -1546,14 +1188,14 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
       let el = list2.querySelector(`[uuid="${collection.uuid}"]`);
       if (!el) continue;
       let unloaded = isUnloaded(collection);
-      if (unloaded) el.setAttribute(UNLOADED_ATTR, "");
-      else el.removeAttribute(UNLOADED_ATTR);
+      el.toggleAttribute(UNLOADED_ATTR, unloaded);
       if (collection.export_codec !== "blockymodel") continue;
-      el.style.setProperty("--color-scope", "transparent", "important");
+      if (el.style.getPropertyValue("--color-scope") !== "transparent") el.style.setProperty("--color-scope", "transparent", "important");
       let existing = el.querySelector(".hytale_unload_btn");
       if (existing) {
         let icon2 = existing.querySelector("i");
-        icon2.textContent = unloaded ? "download" : "eject";
+        let name = unloaded ? "download" : "eject";
+        if (icon2.textContent !== name) icon2.textContent = name;
         continue;
       }
       let visBtn = el.querySelector(":scope > .in_list_button:last-child");
@@ -1642,6 +1284,426 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         }
       }
     });
+  }
+
+  // src/attachments/attach_to.ts
+  function getAttachments() {
+    return Collection.all.filter((c) => c.export_codec === "blockymodel");
+  }
+  function getOwningAttachment(node) {
+    let chain = [];
+    for (let current = node; current instanceof OutlinerNode; current = current.parent) {
+      chain.push(current.uuid);
+    }
+    let owner;
+    let nearest = chain.length;
+    for (let collection of Collection.all) {
+      if (collection.export_codec !== "blockymodel") continue;
+      for (let uuid of collection.children) {
+        let level = chain.indexOf(uuid);
+        if (level != -1 && level < nearest) {
+          nearest = level;
+          owner = collection;
+        }
+      }
+      if (nearest == 0) break;
+    }
+    if (owner) return owner;
+    if (node.parent === "root") return getScopeOwner(node);
+  }
+  function getScopeOwner(node) {
+    if (!node.scope) return;
+    return Collection.all.find((c) => c.export_codec === "blockymodel" && c.scope == node.scope);
+  }
+  function getAttachmentOwners() {
+    let roots = /* @__PURE__ */ new Map();
+    for (let collection of getAttachments()) {
+      for (let uuid of collection.children) {
+        if (!roots.has(uuid)) roots.set(uuid, collection);
+      }
+    }
+    let owners = /* @__PURE__ */ new Map();
+    let visit = (node, inherited) => {
+      let owner = roots.get(node.uuid) ?? inherited;
+      if (owner) owners.set(node, owner);
+      if (node instanceof Group) {
+        for (let child of node.children) visit(child, owner);
+      }
+    };
+    for (let node of Outliner.root) {
+      visit(node, void 0);
+      let scope_owner = !owners.has(node) && getScopeOwner(node);
+      if (scope_owner) owners.set(node, scope_owner);
+    }
+    return owners;
+  }
+  function isAttachment(collection) {
+    return isHytaleFormat() && collection.export_codec === "blockymodel";
+  }
+  function getAllChildrenOf(collections) {
+    let attachments = new Set(collections.filter(isAttachment));
+    let nodes = [];
+    if (attachments.size) {
+      let owners = getAttachmentOwners();
+      nodes = Outliner.nodes.filter((node) => attachments.has(owners.get(node)));
+    }
+    for (let collection of collections) {
+      if (!attachments.has(collection)) nodes.push(...collection.getAllChildren());
+    }
+    return nodes;
+  }
+  function findCollectionOf(node) {
+    if (!isHytaleFormat()) return Collection.all.find((c) => c.contains(node));
+    let owner = getOwningAttachment(node);
+    return Collection.all.find((c) => c.export_codec === "blockymodel" ? c === owner : c.contains(node));
+  }
+  function getAttachParent(collection) {
+    let uuid = collection.attach_to;
+    return uuid ? Collection.all.find((c) => c.uuid === uuid) : void 0;
+  }
+  function getAttachChain(collection) {
+    let chain = [];
+    let parent = collection && getAttachParent(collection);
+    while (parent && parent !== collection && !chain.includes(parent)) {
+      chain.unshift(parent);
+      parent = getAttachParent(parent);
+    }
+    return chain;
+  }
+  function getAttachDependents(collection) {
+    let dependents = [];
+    let queue = [collection];
+    while (queue.length) {
+      let current = queue.shift();
+      for (let child of Collection.all) {
+        if (child === collection || dependents.includes(child) || getAttachParent(child) !== current) continue;
+        dependents.push(child);
+        queue.push(child);
+      }
+    }
+    return dependents;
+  }
+  function applyAttachParents(records) {
+    for (let [uuid, parent_uuid] of records) {
+      let collection = Collection.all.find((c) => c.uuid === uuid);
+      if (!collection || collection.attach_to === parent_uuid) continue;
+      reparseAttachment(collection, () => {
+        collection.attach_to = parent_uuid;
+      });
+    }
+  }
+  function setAttachParents(changes, message = "Change attachment parent") {
+    changes = changes.filter(([collection, parent]) => getAttachParent(collection) !== parent);
+    if (!changes.length) return;
+    let before = changes.map(([collection]) => [collection.uuid, collection.attach_to ?? ""]);
+    let after = changes.map(([collection, parent]) => [collection.uuid, parent?.uuid ?? ""]);
+    applyAttachParents(after);
+    pushReloadUndo(before, after, message, applyAttachParents);
+  }
+  function releaseDependents(removed) {
+    let changes = [];
+    for (let collection of Collection.all) {
+      if (removed.includes(collection)) continue;
+      let parent = getAttachParent(collection);
+      if (!parent || !removed.includes(parent)) continue;
+      while (parent && removed.includes(parent)) parent = getAttachParent(parent);
+      changes.push([collection, parent]);
+    }
+    setAttachParents(changes, "Release attached attachments");
+  }
+  function setupAttachTo() {
+    let attach_to_property = new Property(Collection, "string", "attach_to", {
+      default: "",
+      condition: { formats: FORMAT_IDS }
+    });
+    track(attach_to_property);
+    let original_contains = Collection.prototype.contains;
+    let original_get_children = Collection.prototype.getChildren;
+    let original_get_all_children = Collection.prototype.getAllChildren;
+    Collection.prototype.contains = function(node) {
+      if (!isAttachment(this)) return original_contains.call(this, node);
+      return getOwningAttachment(node) === this;
+    };
+    Collection.prototype.getChildren = function() {
+      if (!isAttachment(this)) return original_get_children.call(this);
+      return this.children.map((uuid) => OutlinerNode.uuids[uuid]).filter(Boolean);
+    };
+    Collection.prototype.getAllChildren = function() {
+      if (!isAttachment(this)) return original_get_all_children.call(this);
+      let owners = getAttachmentOwners();
+      return Outliner.nodes.filter((node) => owners.get(node) === this);
+    };
+    track({
+      delete() {
+        Collection.prototype.contains = original_contains;
+        Collection.prototype.getChildren = original_get_children;
+        Collection.prototype.getAllChildren = original_get_all_children;
+      }
+    });
+    let attach_to_menu = {
+      id: "hytale_attach_to",
+      name: "Attach To",
+      icon: "link",
+      condition: () => Collection.selected.length == 1 && Collection.selected[0].export_codec === "blockymodel" && !isUnloaded(Collection.selected[0]),
+      children() {
+        let collection = Collection.selected[0];
+        let current = getAttachParent(collection);
+        let excluded = [collection, ...getAttachDependents(collection)];
+        let entry = (name, target) => ({
+          name,
+          icon: current === target ? "radio_button_checked" : "radio_button_unchecked",
+          click: () => setAttachParents([[collection, target]])
+        });
+        let items = [entry("Main Model", void 0)];
+        for (let candidate of getAttachments()) {
+          if (excluded.includes(candidate)) continue;
+          items.push(entry(candidate.name, candidate));
+        }
+        return items;
+      }
+    };
+    Collection.menu.addAction(attach_to_menu, "#settings");
+    track({
+      delete() {
+        Collection.menu.removeAction("hytale_attach_to");
+      }
+    });
+  }
+
+  // src/attachments/texture.ts
+  function cloneTexture(tex) {
+    let copy = tex.getSaveCopy();
+    delete copy.path;
+    delete copy.uuid;
+    let cloned = new Texture(copy);
+    cloned.convertToInternal(tex.getDataURL());
+    cloned.load();
+    let sourcePath = tex.path || tex.source_path;
+    if (sourcePath) cloned.source_path = sourcePath;
+    return cloned;
+  }
+  function resolveTexturePath(tex) {
+    if (tex.path) return tex.path;
+    if (tex.source_path) return tex.source_path;
+    let source = Texture.all.find((s) => s.name === tex.name && s.path && s.uuid !== tex.uuid);
+    return source?.path || "";
+  }
+  function isAttachmentTextureGroup(groupUuid) {
+    let tg = TextureGroup.all.find((tg2) => tg2.uuid === groupUuid);
+    if (!tg) return false;
+    return Collection.all.some((c) => c.name === tg.name && c.export_codec === "blockymodel");
+  }
+  function processAttachmentTextures(attachmentName, newTextures, fileName = attachmentName) {
+    let textureGroup = new TextureGroup({ name: attachmentName });
+    textureGroup.folded = true;
+    textureGroup.add();
+    if (newTextures.length === 0) return "";
+    for (let i = 0; i < newTextures.length; i++) {
+      let tex = newTextures[i];
+      if (tex.group && tex.group !== textureGroup.uuid) {
+        let cloned = cloneTexture(tex);
+        cloned.add(false);
+        tex = cloned;
+        newTextures[i] = cloned;
+      }
+      tex.group = textureGroup.uuid;
+      updateUVSize(tex);
+    }
+    let texture = newTextures.find((t) => t.name.startsWith(fileName)) ?? newTextures[0];
+    return texture.uuid;
+  }
+  function setupAttachmentTextures() {
+    let textureProperty = new Property(Collection, "string", "texture", {
+      condition: { formats: FORMAT_IDS }
+    });
+    track(textureProperty);
+    let originalGetTexture = CubeFace.prototype.getTexture;
+    CubeFace.prototype.getTexture = function(...args) {
+      if (isHytaleFormat()) {
+        let collection = findCollectionOf(this.cube);
+        if (collection && "texture" in collection) {
+          if (collection.texture) {
+            let texture = Texture.all.find((t) => t.uuid == collection.texture);
+            if (texture) return texture;
+          }
+          return null;
+        }
+        if (this.texture == null) return null;
+        return Texture.getDefault();
+      }
+      return originalGetTexture.call(this, ...args);
+    };
+    track({
+      delete() {
+        CubeFace.prototype.getTexture = originalGetTexture;
+      }
+    });
+    let isDedupRemove = false;
+    let originalFromPath = Texture.prototype.fromPath;
+    Texture.prototype.fromPath = function(...args) {
+      if (isHytaleFormat()) {
+        isDedupRemove = true;
+        try {
+          return originalFromPath.apply(this, args);
+        } finally {
+          isDedupRemove = false;
+        }
+      }
+      return originalFromPath.apply(this, args);
+    };
+    track({
+      delete() {
+        Texture.prototype.fromPath = originalFromPath;
+      }
+    });
+    let originalRemove = Texture.prototype.remove;
+    Texture.prototype.remove = function(...args) {
+      if (isDedupRemove && this.group && isAttachmentTextureGroup(this.group)) {
+        return;
+      }
+      return originalRemove.apply(this, args);
+    };
+    track({
+      delete() {
+        Texture.prototype.remove = originalRemove;
+      }
+    });
+    let originalAdd = Texture.prototype.add;
+    Texture.prototype.add = function(...args) {
+      if (isHytaleFormat() && this.path) {
+        let savedPath = this.path;
+        this.path = "";
+        let result = originalAdd.apply(this, args);
+        this.path = savedPath;
+        return result;
+      }
+      return originalAdd.apply(this, args);
+    };
+    track({
+      delete() {
+        Texture.prototype.add = originalAdd;
+      }
+    });
+    let assignTexture = {
+      id: "set_texture",
+      name: "menu.cube.texture",
+      icon: "collections",
+      condition: { formats: FORMAT_IDS },
+      children(context) {
+        function applyTexture(textureValue, undoMessage) {
+          Undo.initEdit({ collections: Collection.selected });
+          for (let collection of Collection.selected) {
+            collection.texture = textureValue;
+          }
+          Undo.finishEdit(undoMessage);
+          Canvas.updateAllFaces();
+        }
+        let arr = [
+          {
+            icon: "crop_square",
+            name: Format.single_texture_default ? "menu.cube.texture.default" : "menu.cube.texture.blank",
+            click() {
+              applyTexture("", "Unassign texture from collection");
+            }
+          }
+        ];
+        Texture.all.forEach((t) => {
+          arr.push({
+            name: t.name,
+            icon: t.img,
+            marked: t.uuid == context.texture,
+            click() {
+              applyTexture(t.uuid, "Apply texture to collection");
+            }
+          });
+        });
+        return arr;
+      }
+    };
+    Collection.menu.addAction(assignTexture);
+    track({
+      delete() {
+        Collection.menu.removeAction("set_texture");
+      }
+    });
+    let cloneKeybind = new KeybindItem("hytale_clone_texture_modifier", {
+      name: "Duplicate Texture on Drop",
+      description: "Hold this key while dropping a texture to duplicate it instead of moving",
+      keybind: new Keybind({ key: 18 }),
+      category: "textures"
+    });
+    track(cloneKeybind);
+    let cloneModifierHeld = false;
+    function onCloneKeyDown(e) {
+      let kb = cloneKeybind.keybind;
+      if (e.keyCode === kb.key || e.key === "Alt" && (kb.key === 18 || kb.alt)) {
+        cloneModifierHeld = true;
+      }
+    }
+    function onCloneKeyUp(e) {
+      let kb = cloneKeybind.keybind;
+      if (e.keyCode === kb.key || e.key === "Alt" && (kb.key === 18 || kb.alt)) {
+        cloneModifierHeld = false;
+      }
+    }
+    document.addEventListener("keydown", onCloneKeyDown, true);
+    document.addEventListener("keyup", onCloneKeyUp, true);
+    track({ delete() {
+      document.removeEventListener("keydown", onCloneKeyDown, true);
+      document.removeEventListener("keyup", onCloneKeyUp, true);
+    } });
+    let pendingCloneFixups = [];
+    let finishEditListener = Blockbench.on("finish_edit", (event) => {
+      try {
+        if (!isHytaleFormat() || !cloneModifierHeld) return;
+        let aspects = event.aspects;
+        let beforeSave = Undo.current_save;
+        if (!beforeSave?.textures || !aspects?.textures) return;
+        let clones = [];
+        for (let tex of aspects.textures) {
+          let saved = beforeSave.textures[tex.uuid];
+          if (!saved) continue;
+          let oldGroup = saved.group;
+          if (!oldGroup || oldGroup === tex.group) continue;
+          if (!isAttachmentTextureGroup(oldGroup)) continue;
+          let targetGroup = tex.group;
+          tex.group = oldGroup;
+          let cloned = cloneTexture(tex);
+          cloned.group = targetGroup;
+          cloned.add(false);
+          clones.push(cloned);
+          pendingCloneFixups.push(cloned);
+        }
+        if (clones.length) {
+          aspects.textures.push(...clones);
+          Canvas.updateLayeredTextures();
+        }
+      } catch (e) {
+        console.error("[Hytale] texture clone error:", e);
+      }
+    });
+    track(finishEditListener);
+    let finishedEditListener = Blockbench.on("finished_edit", (event) => {
+      if (!isHytaleFormat()) return;
+      for (let clone of pendingCloneFixups) {
+        if (Texture.all.includes(clone)) {
+          clone.saved = true;
+        }
+      }
+      pendingCloneFixups.length = 0;
+      let aspects = event.aspects;
+      if (!aspects?.textures) return;
+      for (let tex of aspects.textures) {
+        if (!tex.group || !isAttachmentTextureGroup(tex.group)) continue;
+        let tg = TextureGroup.all.find((tg2) => tg2.uuid === tex.group);
+        if (!tg) continue;
+        let collection = Collection.all.find((c) => c.name === tg.name && c.export_codec === "blockymodel");
+        if (!collection || collection.texture) continue;
+        collection.texture = tex.uuid;
+        Canvas.updateAllFaces();
+      }
+    });
+    track(finishedEditListener);
   }
 
   // src/attachments/rename.ts
@@ -2208,6 +2270,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
           lod: "auto"
         };
         let node_id = 1;
+        const owners = getAttachmentOwners();
         let formatVector = (input) => {
           return new oneLiner({
             x: input[0],
@@ -2334,7 +2397,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
           }
         }
         function isAttachedPiece(group) {
-          return !!options.attachment && !isHeld(options.attachment) && isGamePiece(group) && group.parent instanceof Group && !options.attachment.contains(group.parent);
+          return !!options.attachment && !isHeld(options.attachment) && isGamePiece(group) && group.parent instanceof Group && owners.get(group.parent) !== options.attachment;
         }
         function isHeldRoot(group) {
           return !!options.attachment && isHeld(options.attachment) && options.attachment.children.includes(group.uuid);
@@ -2342,7 +2405,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         function getFileParent(group) {
           let parent = OutlinerNode.uuids[group.file_parent];
           if (!options.attachment || !(parent instanceof Group) || parent === group.parent) return;
-          if (getOwningAttachment(parent) !== options.attachment) return;
+          if (owners.get(parent) !== options.attachment) return;
           for (let node = parent; node instanceof Group; node = node.parent) {
             if (!node.export || node === group) return;
           }
@@ -2353,7 +2416,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         }
         function compileNode(element, name = element.name) {
           if (!element.export) return void 0;
-          if (getOwningAttachment(element) !== options.attachment) return void 0;
+          if (owners.get(element) !== options.attachment) return void 0;
           let attached_piece = element instanceof Group && isAttachedPiece(element);
           let filed_piece = element instanceof Group && !!getFileParent(element);
           let held_root = element instanceof Group && isHeldRoot(element);
@@ -2473,13 +2536,14 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
             if (!isGamePiece(group) || !attach_targets.has(name)) attach_targets.set(name, group);
           };
           let own_collection = Collection.all.find((c) => c.export_codec == "blockymodel" && c.name == args.attachment);
+          let owners = getAttachmentOwners();
           for (let group of existing_groups) {
-            if (!getOwningAttachment(group)) register(group, group.name);
+            if (!owners.has(group)) register(group, group.name);
           }
           for (let collection of getAttachChain(own_collection)) {
             for (let group of existing_groups) {
-              if (!collection.contains(group)) continue;
-              if (isGamePiece(group) && group.parent instanceof Group && !collection.contains(group.parent)) continue;
+              if (owners.get(group) !== collection) continue;
+              if (isGamePiece(group) && group.parent instanceof Group && owners.get(group.parent) !== collection) continue;
               register(group, group.name.replace(/^.+:/, ""));
             }
           }
@@ -3313,12 +3377,11 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
 
   // src/attachments/create.ts
   function getSelectedRootGroups() {
-    let selected2 = Group.all.filter((g) => g.selected);
-    selected2 = selected2.filter((g) => !Collection.all.some((c) => c.export_codec === "blockymodel" && c.contains(g)));
-    return selected2.filter((group) => {
+    let groups = Group.all.filter((g) => g.selected && !getOwningAttachment(g));
+    return groups.filter((group) => {
       let parent = group.parent;
       while (parent instanceof Group) {
-        if (selected2.includes(parent)) return false;
+        if (groups.includes(parent)) return false;
         parent = parent.parent;
       }
       return true;
@@ -3522,8 +3585,13 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
     let attachment = getOwningAttachment(group);
     return attachment ? !isHeld(attachment) : !detectProjectHeld();
   }
-  function collectionHasPieceWarning(collection) {
-    return Group.all.some((group) => collection.contains(group) && pieceWontAttach(group));
+  function getCollectionsWithPieceWarning() {
+    let pieces = Group.all.filter(pieceWontAttach);
+    let result = /* @__PURE__ */ new Set();
+    for (let collection of Collection.all) {
+      if (pieces.some((group) => collection.contains(group))) result.add(collection);
+    }
+    return result;
   }
   function piecePrefix(group) {
     let c = getOwningAttachment(group);
@@ -3562,11 +3630,16 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
   var WARNING_ICON_CLASS = "hytale_piece_warning_icon";
   function updateCollectionWarningIcons() {
     if (!isHytaleFormat()) return;
-    document.querySelectorAll("." + WARNING_ICON_CLASS).forEach((el) => el.remove());
+    let warned = getCollectionsWithPieceWarning();
     for (let collection of Collection.all) {
-      if (!collectionHasPieceWarning(collection)) continue;
       let li = document.querySelector(`#collections_list li.collection[uuid="${collection.uuid}"]`);
       if (!li) continue;
+      let icon = li.querySelector(":scope > ." + WARNING_ICON_CLASS);
+      if (!warned.has(collection)) {
+        icon?.remove();
+        continue;
+      }
+      if (icon) continue;
       let warningBtn = document.createElement("div");
       warningBtn.className = `in_list_button ${WARNING_ICON_CLASS}`;
       warningBtn.title = "Some attachment pieces in this attachment won't attach in-game";
@@ -3582,6 +3655,10 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         li.appendChild(warningBtn);
       }
     }
+    document.querySelectorAll("#collections_list li.collection > ." + WARNING_ICON_CLASS).forEach((icon) => {
+      let uuid = icon.parentElement?.getAttribute("uuid");
+      if (!Collection.all.some((c) => c.uuid === uuid)) icon.remove();
+    });
   }
   function setupAttachmentValidation() {
     let piece_check = new ValidatorCheck("hytale_attachment_piece_structure", {
@@ -3633,9 +3710,6 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
   }
 
   // src/attachments/detach.ts
-  function findAttachmentCollection(group) {
-    return Collection.all.find((c) => c.export_codec === "blockymodel" && c.contains(group));
-  }
   function findPieceWrapper(group, collection) {
     let current = group;
     while (current instanceof Group) {
@@ -3655,11 +3729,11 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         if (!Modes.edit || !isHytaleFormat()) return false;
         let group = Group.first_selected;
         if (!group) return false;
-        return !!findAttachmentCollection(group);
+        return !!getOwningAttachment(group);
       },
       click() {
         let selectedGroups = Group.all.filter((g) => g.selected);
-        selectedGroups = selectedGroups.filter((g) => findAttachmentCollection(g));
+        selectedGroups = selectedGroups.filter((g) => getOwningAttachment(g));
         if (selectedGroups.length === 0) return;
         selectedGroups = selectedGroups.filter((group) => {
           let parent = group.parent;
@@ -3673,7 +3747,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         let allGroups = [];
         let affectedCollections = [];
         for (let group of selectedGroups) {
-          let collection = findAttachmentCollection(group);
+          let collection = getOwningAttachment(group);
           affectedCollections.safePush(collection);
           allGroups.safePush(group);
           group.forEachChild((obj) => {
@@ -3690,7 +3764,7 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
           outliner: true
         });
         for (let group of selectedGroups) {
-          let collection = findAttachmentCollection(group);
+          let collection = getOwningAttachment(group);
           let wrapper = findPieceWrapper(group, collection);
           if (wrapper && wrapper !== group) {
             let wrapperParent = wrapper.parent;
@@ -4675,7 +4749,7 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
     let node_count = 0;
     for (let group of Group.all) {
       if (group.export == false) return;
-      if (Collection.all.find((c) => c.contains(group))) continue;
+      if (findCollectionOf(group)) continue;
       node_count++;
       let main_shape = getMainShape(group);
       for (let cube of group.children) {

@@ -16,19 +16,83 @@ type ParentChangeRecord = [string, string];
 function getAttachments(): Collection[] {
 	return Collection.all.filter(c => c.export_codec === 'blockymodel');
 }
-/** The attachment a node belongs to: the nearest attachment root at or above it */
+/** The attachment a node belongs to: the nearest attachment root at or above it. Read from the outliner on each call, never stored, so it can't go stale */
 export function getOwningAttachment(node: OutlinerNode): Collection | undefined {
-	let attachments = getAttachments();
-	let current: OutlinerNode | 'root' = node;
-	while (current instanceof OutlinerNode) {
-		let uuid = current.uuid;
-		let owner = attachments.find(c => c.children.includes(uuid));
-		if (owner) return owner;
-		current = current.parent;
+	let chain: string[] = [];
+	for (let current: OutlinerNode | 'root' = node; current instanceof OutlinerNode; current = current.parent) {
+		chain.push(current.uuid);
 	}
+	// One pass over the attachments: the nearest listed level wins, the first lister on a tie
+	let owner: Collection | undefined;
+	let nearest = chain.length;
+	for (let collection of Collection.all) {
+		if (collection.export_codec !== 'blockymodel') continue;
+		for (let uuid of collection.children) {
+			let level = chain.indexOf(uuid);
+			if (level != -1 && level < nearest) {
+				nearest = level;
+				owner = collection;
+			}
+		}
+		if (nearest == 0) break;
+	}
+	if (owner) return owner;
 	// Root-level shapes aren't listed as collection children
-	if (node.parent !== 'root' || !node.scope) return;
-	return attachments.find(c => c.scope == node.scope);
+	if (node.parent === 'root') return getScopeOwner(node);
+}
+function getScopeOwner(node: OutlinerNode): Collection | undefined {
+	if (!node.scope) return;
+	return Collection.all.find(c => c.export_codec === 'blockymodel' && c.scope == node.scope);
+}
+
+/** Every node's owning attachment in one pass down the outliner, for steps that look up many nodes */
+export function getAttachmentOwners(): Map<OutlinerNode, Collection> {
+	let roots = new Map<string, Collection>();
+	for (let collection of getAttachments()) {
+		for (let uuid of collection.children) {
+			if (!roots.has(uuid)) roots.set(uuid, collection);
+		}
+	}
+	let owners = new Map<OutlinerNode, Collection>();
+	let visit = (node: OutlinerNode, inherited: Collection | undefined) => {
+		let owner = roots.get(node.uuid) ?? inherited;
+		if (owner) owners.set(node, owner);
+		if (node instanceof Group) {
+			for (let child of node.children) visit(child, owner);
+		}
+	};
+	for (let node of Outliner.root) {
+		visit(node, undefined);
+		let scope_owner = !owners.has(node) && getScopeOwner(node);
+		if (scope_owner) owners.set(node, scope_owner);
+	}
+	return owners;
+}
+
+/** Attachment collections in Hytale formats, whose membership the overrides below define */
+function isAttachment(collection: Collection): boolean {
+	return isHytaleFormat() && collection.export_codec === 'blockymodel';
+}
+
+/** All children of several collections, with one ownership pass for the attachments among them */
+export function getAllChildrenOf(collections: Collection[]): OutlinerNode[] {
+	let attachments = new Set(collections.filter(isAttachment));
+	let nodes: OutlinerNode[] = [];
+	if (attachments.size) {
+		let owners = getAttachmentOwners();
+		nodes = Outliner.nodes.filter(node => attachments.has(owners.get(node)!));
+	}
+	for (let collection of collections) {
+		if (!attachments.has(collection)) nodes.push(...collection.getAllChildren());
+	}
+	return nodes;
+}
+
+/** Same result as `Collection.all.find(c => c.contains(node))`, looking up the owning attachment once */
+export function findCollectionOf(node: OutlinerNode): Collection | undefined {
+	if (!isHytaleFormat()) return Collection.all.find(c => c.contains(node));
+	let owner = getOwningAttachment(node);
+	return Collection.all.find(c => c.export_codec === 'blockymodel' ? c === owner : c.contains(node));
 }
 
 export function getAttachParent(collection: Collection): Collection | undefined {
@@ -104,7 +168,6 @@ export function setupAttachTo() {
 	let original_contains = Collection.prototype.contains;
 	let original_get_children = Collection.prototype.getChildren;
 	let original_get_all_children = Collection.prototype.getAllChildren;
-	let isAttachment = (collection: Collection) => isHytaleFormat() && collection.export_codec === 'blockymodel';
 	Collection.prototype.contains = function(this: Collection, node: OutlinerNode) {
 		if (!isAttachment(this)) return original_contains.call(this, node);
 		return getOwningAttachment(node) === this;
@@ -115,7 +178,8 @@ export function setupAttachTo() {
 	};
 	Collection.prototype.getAllChildren = function(this: Collection) {
 		if (!isAttachment(this)) return original_get_all_children.call(this);
-		return Outliner.nodes.filter(node => getOwningAttachment(node) === this);
+		let owners = getAttachmentOwners();
+		return Outliner.nodes.filter(node => owners.get(node) === this);
 	};
 	track({
 		delete() {

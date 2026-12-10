@@ -5,6 +5,10 @@ import { CustomMenuItem } from "blockbench-types/generated/interface/menu";
 import { track } from "../cleanup";
 import { FORMAT_IDS, isHytaleFormat } from "../formats";
 import { isHeld } from "./held";
+import { getAttachmentOwners } from "./attach_to";
+
+// Collection color index, added by the plugin's color property
+type ColoredCollection = Collection & { color?: number };
 
 const SCOPE_CLASS = 'hytale_scope_override';
 const COLOR_CLASS = 'hytale_collection_colored';
@@ -29,72 +33,56 @@ function hexToRgba(hex: string, alpha: number): string {
 	return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function getMarker(collection: Collection) {
+	let colorIndex = (collection as ColoredCollection).color;
+	return colorIndex != null && colorIndex >= 0 ? markerColors[colorIndex % markerColors.length] : null;
+}
+
+// Writes only what differs: it runs after every edit and selection, and unchanged rows then cost no style recalculation
+function setStyle(el: HTMLElement, property: string, value: string) {
+	if (el.style.getPropertyValue(property) === value) return;
+	if (value) el.style.setProperty(property, value);
+	else el.style.removeProperty(property);
+}
+
 export function applyCollectionColors() {
 	if (!isHytaleFormat()) return;
 
+	// Outliner: scope override on every attachment node, tinted by the attachment's color
 	const outlinerPanel = Panels.outliner?.node;
 	if (outlinerPanel) {
-		outlinerPanel.querySelectorAll(`.${SCOPE_CLASS}`).forEach(el => {
-			(el as HTMLElement).style.removeProperty(COLOR_VAR);
-			(el as HTMLElement).style.removeProperty(BORDER_VAR);
-			el.classList.remove(SCOPE_CLASS, COLOR_CLASS);
-		});
+		let owners = getAttachmentOwners();
+		for (let li of outlinerPanel.querySelectorAll('li.outliner_node')) {
+			let obj = li.querySelector(':scope > .outliner_object') as HTMLElement | null;
+			if (!obj) continue;
+			let node = OutlinerNode.uuids[li.id];
+			let owner = node && owners.get(node);
+			let marker = owner && getMarker(owner);
+			obj.classList.toggle(SCOPE_CLASS, !!owner);
+			obj.classList.toggle(COLOR_CLASS, !!marker);
+			setStyle(obj, COLOR_VAR, marker && !minimalColoring ? hexToRgba(marker.pastel, 0.12) : '');
+			setStyle(obj, BORDER_VAR, marker ? marker.standard : '');
+		}
 	}
 
+	// Collections panel: scope override, attachment type icon, tinted by the color
 	const collectionsPanel = Panels.collections?.node;
 	if (collectionsPanel) {
-		collectionsPanel.querySelectorAll(`.${SCOPE_CLASS}`).forEach(el => {
-			(el as HTMLElement).style.removeProperty(BORDER_VAR);
-			el.classList.remove(SCOPE_CLASS, COLOR_CLASS);
-		});
-		collectionsPanel.querySelectorAll('.hytale_collection_icon_colored').forEach(el => {
-			(el as HTMLElement).style.removeProperty('color');
-			el.classList.remove('hytale_collection_icon_colored');
-		});
-	}
+		for (let li of collectionsPanel.querySelectorAll('li.collection') as NodeListOf<HTMLElement>) {
+			let collection = Collection.all.find(c => c.uuid === li.getAttribute('uuid'));
+			let attachment = collection?.export_codec === 'blockymodel' ? collection : undefined;
+			let marker = attachment && getMarker(attachment);
+			li.classList.toggle(SCOPE_CLASS, !!attachment);
+			li.classList.toggle(COLOR_CLASS, !!marker);
+			setStyle(li, BORDER_VAR, marker ? marker.standard : '');
 
-	for (let collection of Collection.all) {
-		if (collection.export_codec !== 'blockymodel') continue;
-		// @ts-expect-error color added by plugin
-		let colorIndex: number = collection.color;
-		let hasColor = colorIndex != null && colorIndex >= 0;
-		let marker = hasColor ? markerColors[colorIndex % markerColors.length] : null;
-
-		// Outliner: scope override + background on all child nodes
-		if (outlinerPanel) {
-			for (let child of collection.getAllChildren()) {
-				let li = outlinerPanel.querySelector(`[id="${child.uuid}"]`);
-				if (!li) continue;
-				let obj = li.querySelector(':scope > .outliner_object') as HTMLElement | null;
-				if (!obj) continue;
-				obj.classList.add(SCOPE_CLASS);
-				if (marker) {
-					if (!minimalColoring) obj.style.setProperty(COLOR_VAR, hexToRgba(marker.pastel, 0.12));
-					obj.style.setProperty(BORDER_VAR, marker.standard);
-					obj.classList.add(COLOR_CLASS);
-				}
-			}
-		}
-
-		// Collections panel: scope override + tint the icon
-		if (collectionsPanel) {
-			let li = collectionsPanel.querySelector(`[uuid="${collection.uuid}"]`) as HTMLElement | null;
-			if (li) {
-				li.classList.add(SCOPE_CLASS);
-				let type_icon = li.querySelector(':scope > i.material-icons');
-				let type = isHeld(collection) ? 'pan_tool' : 'checkroom';
-				// Only on change, the collections observer would loop otherwise
-				if (type_icon && type_icon.textContent !== type) type_icon.textContent = type;
-				if (marker) {
-					li.style.setProperty(BORDER_VAR, marker.standard);
-					li.classList.add(COLOR_CLASS);
-					let icon = li.querySelector(':scope > i.material-icons');
-					if (icon) {
-						(icon as HTMLElement).style.color = marker.standard;
-						icon.classList.add('hytale_collection_icon_colored');
-					}
-				}
-			}
+			let icon = li.querySelector(':scope > i.material-icons') as HTMLElement | null;
+			if (!icon) continue;
+			let type = attachment && (isHeld(attachment) ? 'pan_tool' : 'checkroom');
+			// Only on change, the collections observer would loop otherwise
+			if (type && icon.textContent !== type) icon.textContent = type;
+			icon.classList.toggle('hytale_collection_icon_colored', !!marker);
+			setStyle(icon, 'color', marker ? marker.standard : '');
 		}
 	}
 }

@@ -16,8 +16,14 @@ function pieceWontAttach(group: Group): boolean {
 	return attachment ? !isHeld(attachment) : !detectProjectHeld();
 }
 
-function collectionHasPieceWarning(collection: Collection): boolean {
-	return Group.all.some(group => collection.contains(group) && pieceWontAttach(group));
+/** Collections holding a piece that won't attach, found in one pass over the groups */
+function getCollectionsWithPieceWarning(): Set<Collection> {
+	let pieces = Group.all.filter(pieceWontAttach);
+	let result = new Set<Collection>();
+	for (let collection of Collection.all) {
+		if (pieces.some(group => collection.contains(group))) result.add(collection);
+	}
+	return result;
 }
 
 /** Bracketed attachment-name prefix for a piece's warning, or empty if it isn't in an attachment. */
@@ -66,13 +72,17 @@ const WARNING_ICON_CLASS = 'hytale_piece_warning_icon';
 function updateCollectionWarningIcons() {
 	if (!isHytaleFormat()) return;
 
-	document.querySelectorAll('.' + WARNING_ICON_CLASS).forEach(el => el.remove());
-
+	// Only add or remove icons that changed: the collections panel observers react to every DOM change
+	let warned = getCollectionsWithPieceWarning();
 	for (let collection of Collection.all) {
-		if (!collectionHasPieceWarning(collection)) continue;
-
 		let li = document.querySelector(`#collections_list li.collection[uuid="${collection.uuid}"]`);
 		if (!li) continue;
+		let icon = li.querySelector(':scope > .' + WARNING_ICON_CLASS);
+		if (!warned.has(collection)) {
+			icon?.remove();
+			continue;
+		}
+		if (icon) continue;
 
 		let warningBtn = document.createElement('div');
 		warningBtn.className = `in_list_button ${WARNING_ICON_CLASS}`;
@@ -90,6 +100,11 @@ function updateCollectionWarningIcons() {
 			li.appendChild(warningBtn);
 		}
 	}
+	// Icons of collections that no longer exist
+	document.querySelectorAll('#collections_list li.collection > .' + WARNING_ICON_CLASS).forEach(icon => {
+		let uuid = icon.parentElement?.getAttribute('uuid');
+		if (!Collection.all.some(c => c.uuid === uuid)) icon.remove();
+	});
 }
 
 export function setupAttachmentValidation() {

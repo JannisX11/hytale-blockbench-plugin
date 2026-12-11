@@ -3,9 +3,11 @@
 
 import { setupElementPicking } from "./picking";
 import { setupMaskState } from "./state";
+import { setupMaskXray } from "./xray";
 
-/** Paint mode: select elements and their texture area with the Selection tool */
+/** Paint mode: select elements and their texture area with the Selection tool, and paint the selection with x-ray */
 export function setupElementMask() {
 	setupMaskState();
 	setupElementPicking();
+	setupMaskXray();
 }

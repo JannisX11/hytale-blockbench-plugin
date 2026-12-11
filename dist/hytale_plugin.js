@@ -5861,6 +5861,9 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     return cached.cubes.length ? cached.cubes : null;
   }
   var selection_version = 0;
+  function getSelectionVersion() {
+    return selection_version;
+  }
   var synced_cubes = [];
   function selectMaskedCubes() {
     if (!Modes.paint || !isHytaleFormat()) return;
@@ -5998,10 +6001,239 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/element_mask/xray.ts
+  var TEXTURE_OPACITY = 0.3;
+  var TINT_OPACITY = 0.12;
+  var ALPHA_TEST = 0.05;
+  var DEPTH_RENDER_ORDER = 20;
+  var COLOUR_RENDER_ORDER = 21;
+  var SHADER_MAIN = /void\s+main\s*\(\s*(void)?\s*\)\s*\{/;
+  function setupMaskXray() {
+    const ghosts = /* @__PURE__ */ new Map();
+    const ghost_materials = /* @__PURE__ */ new Map();
+    const selected_materials = /* @__PURE__ */ new Map();
+    const no_material = new THREE.MeshBasicMaterial({ visible: false });
+    const selection_mask = { value: null };
+    let mask_key = null;
+    let masked = null;
+    const scene2 = Canvas.scene;
+    const container = new THREE.Object3D();
+    container.name = "hytale_mask_xray";
+    scene2.add(container);
+    Canvas.gizmos.push(container);
+    function getXrayMask() {
+      if (!Toolbox.selected.paintTool || Toolbox.selected.id == "selection_tool") return null;
+      return getActiveMaskElements();
+    }
+    function updateSelectionMask(texture) {
+      const version = getSelectionVersion();
+      if (mask_key && mask_key.texture === texture && mask_key.version === version) return;
+      mask_key = { texture, version };
+      const { width, height, array } = texture.selection;
+      const data = new Uint8Array(width * height);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          data[(height - 1 - y) * width + x] = array[y * width + x] ? 255 : 0;
+        }
+      }
+      const mask = new THREE.DataTexture(data, width, height, THREE.LuminanceFormat);
+      mask.magFilter = mask.minFilter = THREE.NearestFilter;
+      mask.unpackAlignment = 1;
+      mask.needsUpdate = true;
+      selection_mask.value?.dispose();
+      selection_mask.value = mask;
+    }
+    function getSelectedMaterial(source) {
+      if (!(source instanceof THREE.ShaderMaterial) || source !== UVEditor.texture?.getMaterial()) return no_material;
+      if (!SHADER_MAIN.test(source.fragmentShader)) return no_material;
+      let material = selected_materials.get(source);
+      if (!material) {
+        material = new THREE.ShaderMaterial({
+          // Same uniform objects, so texture, lighting and highlight updates carry over
+          uniforms: { ...source.uniforms, selection_mask },
+          vertexShader: source.vertexShader,
+          fragmentShader: source.fragmentShader.replace(
+            SHADER_MAIN,
+            "uniform sampler2D selection_mask;\n$&\n	if (texture2D(selection_mask, vUv).r < 0.5) discard;"
+          ),
+          transparent: true,
+          blending: source.blending,
+          side: source.side,
+          clipping: source.clipping
+        });
+        selected_materials.set(source, material);
+      }
+      return material;
+    }
+    function getGhostMaterials(source) {
+      let materials = ghost_materials.get(source);
+      if (!materials) {
+        const offset = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+        const depth = new THREE.MeshBasicMaterial({ ...offset, transparent: true, colorWrite: false, alphaTest: ALPHA_TEST });
+        const colour = new THREE.MeshBasicMaterial({ ...offset, transparent: true, depthWrite: false, depthFunc: THREE.LessEqualDepth });
+        materials = { depth, colour };
+        ghost_materials.set(source, materials);
+      }
+      const map = source instanceof THREE.ShaderMaterial ? source.uniforms.map?.value : null;
+      const texture = map instanceof THREE.Texture ? map : null;
+      for (const material of [materials.depth, materials.colour]) {
+        if (!texture != !material.map) material.needsUpdate = true;
+        material.map = texture;
+        material.side = source.side;
+      }
+      materials.colour.opacity = texture ? TEXTURE_OPACITY : TINT_OPACITY;
+      return materials;
+    }
+    const skipOffscreenDepth = (renderer, _scene, _camera, _geometry, material) => {
+      material.depthWrite = renderer.getRenderTarget() === null;
+    };
+    const skipOffscreenColour = (renderer, _scene, _camera, _geometry, material) => {
+      material.colorWrite = renderer.getRenderTarget() === null;
+    };
+    const skipOffscreen = (renderer, _scene, _camera, _geometry, material) => {
+      material.colorWrite = material.depthWrite = renderer.getRenderTarget() === null;
+    };
+    let muted = null;
+    const muteOnScreen = (renderer, _scene, _camera, _geometry, material) => {
+      if (renderer.getRenderTarget() !== null || !container.visible) return;
+      muted = { material, colorWrite: material.colorWrite, depthWrite: material.depthWrite };
+      material.colorWrite = material.depthWrite = false;
+    };
+    const unmute = () => {
+      if (!muted) return;
+      muted.material.colorWrite = muted.colorWrite;
+      muted.material.depthWrite = muted.depthWrite;
+      muted = null;
+    };
+    function createCopy(render_order, onBeforeRender2) {
+      const copy = new THREE.Mesh();
+      copy.matrixAutoUpdate = false;
+      copy.renderOrder = render_order;
+      copy.onBeforeRender = onBeforeRender2;
+      container.add(copy);
+      return copy;
+    }
+    function syncCopy(copy, mesh, visible, getMaterial) {
+      copy.visible = visible;
+      copy.geometry = mesh.geometry;
+      copy.material = Array.isArray(mesh.material) ? mesh.material.map(getMaterial) : getMaterial(mesh.material);
+      copy.matrix.copy(mesh.matrixWorld);
+      copy.matrixWorldNeedsUpdate = true;
+    }
+    function hasVisibleParents(object) {
+      for (let parent = object.parent; parent; parent = parent.parent) {
+        if (!parent.visible) return false;
+        if (parent === scene2) return true;
+      }
+      return false;
+    }
+    function ghostCube(cube, is_masked) {
+      const mesh = cube.mesh;
+      let ghost = ghosts.get(cube);
+      if (ghost && (ghost.mesh !== mesh || ghost.masked !== is_masked)) {
+        unghostCube(cube);
+        ghost = void 0;
+      }
+      if (!mesh) return;
+      if (!ghost) {
+        ghost = {
+          mesh,
+          masked: is_masked,
+          depth: createCopy(DEPTH_RENDER_ORDER, skipOffscreenDepth),
+          colour: createCopy(COLOUR_RENDER_ORDER, skipOffscreenColour),
+          selected: is_masked ? createCopy(0, skipOffscreen) : null
+        };
+        if (is_masked) {
+          mesh.onBeforeRender = muteOnScreen;
+          mesh.onAfterRender = unmute;
+        }
+        ghosts.set(cube, ghost);
+      }
+      if (!is_masked) mesh.visible = false;
+      const visible = cube.visibility && hasVisibleParents(mesh);
+      syncCopy(ghost.depth, mesh, visible, (material) => getGhostMaterials(material).depth);
+      syncCopy(ghost.colour, mesh, visible, (material) => getGhostMaterials(material).colour);
+      if (ghost.selected) syncCopy(ghost.selected, mesh, visible, getSelectedMaterial);
+    }
+    function unghostCube(cube) {
+      const ghost = ghosts.get(cube);
+      if (!ghost) return;
+      container.remove(ghost.depth, ghost.colour);
+      if (ghost.selected) container.remove(ghost.selected);
+      if (ghost.masked) {
+        ghost.mesh.onBeforeRender = THREE.Object3D.prototype.onBeforeRender;
+        ghost.mesh.onAfterRender = THREE.Object3D.prototype.onAfterRender;
+      } else {
+        ghost.mesh.visible = cube.visibility;
+      }
+      ghosts.delete(cube);
+    }
+    function disposeMaterials() {
+      ghost_materials.forEach(({ depth, colour }) => {
+        depth.dispose();
+        colour.dispose();
+      });
+      ghost_materials.clear();
+      selected_materials.forEach((material) => material.dispose());
+      selected_materials.clear();
+      selection_mask.value?.dispose();
+      selection_mask.value = null;
+      mask_key = null;
+    }
+    function update() {
+      const elements = getXrayMask();
+      masked = elements && new Set(elements);
+      for (const [cube, ghost] of ghosts) {
+        if (!masked || cube.mesh !== ghost.mesh) unghostCube(cube);
+      }
+      if (!masked) {
+        if (ghost_materials.size) disposeMaterials();
+        return;
+      }
+      updateSelectionMask(UVEditor.texture);
+      for (const cube of Cube.all) {
+        ghostCube(cube, masked.has(cube));
+      }
+    }
+    const frame_listener = Blockbench.on("render_frame", update);
+    function onUpdateVisibility({ element }) {
+      if (masked && element instanceof Cube && !masked.has(element)) ghostCube(element, false);
+    }
+    Cube.preview_controller.on("update_visibility", onUpdateVisibility);
+    const { onBeforeRender, onAfterRender } = scene2;
+    function showCubesWithoutGizmos(show) {
+      if (container.visible) return;
+      ghosts.forEach((ghost, cube) => {
+        if (!ghost.masked) ghost.mesh.visible = show && cube.visibility;
+      });
+    }
+    scene2.onBeforeRender = (...args) => {
+      showCubesWithoutGizmos(true);
+      onBeforeRender.apply(scene2, args);
+    };
+    scene2.onAfterRender = (...args) => {
+      showCubesWithoutGizmos(false);
+      onAfterRender.apply(scene2, args);
+    };
+    track(frame_listener, {
+      delete() {
+        Cube.preview_controller.removeListener("update_visibility", onUpdateVisibility);
+        scene2.onBeforeRender = onBeforeRender;
+        scene2.onAfterRender = onAfterRender;
+        for (const cube of ghosts.keys()) unghostCube(cube);
+        disposeMaterials();
+        no_material.dispose();
+        scene2.remove(container);
+        Canvas.gizmos.remove(container);
+      }
+    });
+  }
+
   // src/element_mask/index.ts
   function setupElementMask() {
     setupMaskState();
     setupElementPicking();
+    setupMaskXray();
   }
 
   // src/plugin.ts

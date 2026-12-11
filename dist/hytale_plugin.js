@@ -10295,11 +10295,11 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
         aspects.elements = aspects.elements.slice();
         for (const cube of aspects.elements.slice()) {
           if (!(cube instanceof Cube) || !cube.allow_mirror_modeling || cube.locked) continue;
-          const cached = cubeCache.get(cube);
-          if (cached && [...cached.counterparts.values()].some((other) => (cubeCache.get(other)?.rank ?? -1) > cached.rank)) continue;
+          const cached2 = cubeCache.get(cube);
+          if (cached2 && [...cached2.counterparts.values()].some((other) => (cubeCache.get(other)?.rank ?? -1) > cached2.rank)) continue;
           let offCenter = mask & ~getCenteredMask(cube, mask);
           for (let sub of subMasks(mask)) {
-            let existing = cached?.counterparts.get(sub);
+            let existing = cached2?.counterparts.get(sub);
             if (existing && !Outliner.elements.includes(existing)) existing = void 0;
             if (!(sub & ~offCenter)) {
               updateCounterpart(cube, sub, existing, aspects);
@@ -11563,6 +11563,550 @@ void main() {
     });
   }
 
+  // src/element_mask/state.ts
+  var cached = null;
+  function getFacePixelRect2(face, texture) {
+    if (face.texture === null || face.getTexture() !== texture) return null;
+    const [u1, v1, u2, v2] = face.uv;
+    if (u1 == u2 || v1 == v2) return null;
+    const factor_x = texture.width / texture.getUVWidth();
+    const factor_y = texture.display_height / texture.getUVHeight();
+    return [
+      Math.max(0, Math.floor(Math.min(u1, u2) * factor_x)),
+      Math.max(0, Math.floor(Math.min(v1, v2) * factor_y)),
+      Math.min(texture.selection.width, Math.ceil(Math.max(u1, u2) * factor_x)),
+      Math.min(texture.selection.height, Math.ceil(Math.max(v1, v2) * factor_y))
+    ];
+  }
+  function hasSelectedPixels(cube, texture) {
+    const selection = texture.selection;
+    return Object.values(cube.faces).some((face) => {
+      const rect = getFacePixelRect2(face, texture);
+      if (!rect) return false;
+      for (let y = rect[1]; y < rect[3]; y++) {
+        for (let x = rect[0]; x < rect[2]; x++) {
+          if (selection.getDirect(x, y)) return true;
+        }
+      }
+      return false;
+    });
+  }
+  function getActiveMaskElements() {
+    if (!Modes.paint || !isHytaleFormat()) return null;
+    const texture = UVEditor.texture;
+    if (!texture || !texture.selection.is_custom) return null;
+    if (!cached || cached.texture !== texture || cached.cube_count !== Cube.all.length) {
+      cached = { texture, cube_count: Cube.all.length, cubes: Cube.all.filter((cube) => hasSelectedPixels(cube, texture)) };
+    }
+    return cached.cubes.length ? cached.cubes : null;
+  }
+  var selection_version = 0;
+  function getSelectionVersion() {
+    return selection_version;
+  }
+  var synced_cubes = [];
+  function selectMaskedCubes() {
+    if (!Modes.paint || !isHytaleFormat()) return;
+    const cubes = getActiveMaskElements() ?? [];
+    if (cubes.length == synced_cubes.length && cubes.every((cube) => synced_cubes.includes(cube))) return;
+    synced_cubes = cubes;
+    unselectAllElements();
+    cubes.forEach((cube) => cube.markAsSelected());
+    updateSelection();
+  }
+  function setupMaskState() {
+    const invalidate = () => {
+      cached = null;
+      selection_version++;
+    };
+    const original_update = UVEditor.updateSelectionOutline;
+    UVEditor.updateSelectionOutline = function(...args) {
+      invalidate();
+      selectMaskedCubes();
+      return original_update.apply(this, args);
+    };
+    track(
+      Blockbench.on("select_mode", invalidate),
+      Blockbench.on("select_project", invalidate),
+      {
+        delete() {
+          UVEditor.updateSelectionOutline = original_update;
+          cached = null;
+          synced_cubes = [];
+        }
+      }
+    );
+  }
+
+  // src/element_mask/picking.ts
+  function setupElementPicking() {
+    const tool = BarItems.selection_tool;
+    const texture_click_tool = tool;
+    const modifier = new KeybindItem("hytale_select_cubes_modifier", {
+      name: "Viewport Area Select (Hold)",
+      description: "Hold with the Selection Tool to select elements in the viewport, and with them their whole texture area",
+      keybind: new Keybind({ key: 18 }),
+      category: "paint"
+    });
+    track(modifier);
+    const cube_mode_toggle = new Toggle("hytale_select_cubes", {
+      name: "Viewport Area Select",
+      description: "Select elements in the viewport, and with them their whole texture area. Clicking the texture selects the elements using that pixel. Hold the shortcut to use it until you let go.",
+      icon: "view_in_ar",
+      category: "paint",
+      condition: { formats: FORMAT_IDS, modes: ["paint"], method: () => Toolbox.selected.id == "selection_tool" },
+      default: false
+    });
+    track(cube_mode_toggle);
+    const brush_toolbar = Toolbars.brush;
+    brush_toolbar.add(cube_mode_toggle, brush_toolbar.children.indexOf(BarItems.selection_tool_operation_mode) + 1);
+    track({ delete() {
+      brush_toolbar.remove(cube_mode_toggle);
+    } });
+    const deselect = new Action("hytale_paint_deselect", {
+      name: "Deselect",
+      description: "Clear the texture selection, so painting is no longer limited to it",
+      icon: "border_clear",
+      category: "paint",
+      keybind: new Keybind({ key: "d", ctrl: true, shift: true }),
+      condition: { formats: FORMAT_IDS, modes: ["paint"] },
+      click() {
+        const texture = UVEditor.texture;
+        if (!texture || texture.selection.override === false) return;
+        Undo.initSelection({ texture_selection: true });
+        texture.selection.setOverride(false);
+        UVEditor.updateSelectionOutline();
+        Undo.finishSelection("Deselect");
+      }
+    });
+    track(deselect);
+    cube_mode_toggle.updateKeybindingLabel = function() {
+      const text = modifier.keybind.toString();
+      [this.menu_node, ...this.nodes].forEach((node) => {
+        const label = node.querySelector(".keybinding_label");
+        if (label) label.textContent = text;
+      });
+      return this;
+    };
+    cube_mode_toggle.updateKeybindingLabel();
+    let enabled_by_key = false;
+    function isHoldKey(event) {
+      return event.which === modifier.keybind.key;
+    }
+    function onKeyDown(event) {
+      if (!isHoldKey(event) || enabled_by_key) return;
+      if (!isHytaleFormat() || !Condition(cube_mode_toggle.condition)) return;
+      cube_mode_toggle.updateKeybindingLabel();
+      cube_mode_toggle.set(true);
+      enabled_by_key = true;
+    }
+    function releaseHoldKey() {
+      if (!enabled_by_key) return;
+      enabled_by_key = false;
+      cube_mode_toggle.set(false);
+    }
+    function onKeyUp(event) {
+      if (isHoldKey(event)) releaseHoldKey();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", releaseHoldKey);
+    track({
+      delete() {
+        document.removeEventListener("keydown", onKeyDown);
+        document.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", releaseHoldKey);
+      }
+    });
+    function isCubeMode(event) {
+      return !!cube_mode_toggle.value || isModifierHeld(event);
+    }
+    function isModifierHeld(event) {
+      const kb = modifier.keybind;
+      if (kb.key === 18 || kb.alt) return event.altKey || !!Pressing.overrides.alt;
+      if (kb.key === 17 || kb.ctrl) return event.ctrlKey || !!Pressing.overrides.ctrl;
+      if (kb.key === 16 || kb.shift) return event.shiftKey || !!Pressing.overrides.shift;
+      if (kb.key === 91 || kb.meta) return event.metaKey;
+      return false;
+    }
+    function getCubesAtPixel(texture, x, y) {
+      return Cube.all.filter((cube) => cube.visibility && Object.values(cube.faces).some((face) => {
+        const rect = getFacePixelRect2(face, texture);
+        return rect && x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3];
+      }));
+    }
+    function getOperation(event) {
+      const variation = event && tool.keybind.additionalModifierTriggered(event);
+      return variation || BarItems.selection_tool_operation_mode.value;
+    }
+    function applyCubes(picked, texture, op) {
+      const selection = texture.selection;
+      if (op == "create") selection.setOverride(false);
+      if (selection.override === false) selection.setOverride(null);
+      const value = op == "subtract" ? 0 : op == "intersect" ? 2 : 1;
+      for (const cube of picked) {
+        for (const face of Object.values(cube.faces)) {
+          const rect = getFacePixelRect2(face, texture);
+          if (!rect) continue;
+          for (let x = rect[0]; x < rect[2]; x++) {
+            for (let y = rect[1]; y < rect[3]; y++) {
+              if (op == "intersect" && !selection.get(x, y)) continue;
+              selection.set(x, y, value);
+            }
+          }
+        }
+      }
+      if (op == "intersect") {
+        selection.forEachPixel((_x, _y, value2, i) => {
+          selection.array[i] = value2 == 2 ? 1 : 0;
+        });
+      }
+      if (!selection.hasSelection()) selection.clear();
+    }
+    function selectCubes(picked, texture, event) {
+      if (!texture.selected) texture.select();
+      Undo.initSelection({ texture_selection: true });
+      applyCubes(picked, texture, getOperation(event));
+      UVEditor.updateSelectionOutline();
+      Undo.finishSelection("Select cube texture area");
+    }
+    function startBoxSelect(preview, event, clicked) {
+      const texture = UVEditor.texture;
+      if (!texture || !PointerTarget.requestTarget(PointerTarget.types.paint)) return;
+      const target = texture;
+      if (!texture.selected) texture.select();
+      const selection = texture.selection;
+      const box = preview.selection.box;
+      const start = { x: event.offsetX, y: event.offsetY, client_x: event.clientX, client_y: event.clientY };
+      const before = { override: selection.override, array: selection.array?.slice() ?? null };
+      let activated = false;
+      Undo.initSelection({ texture_selection: true });
+      preview.node.append(box);
+      Object.assign(box.style, { left: start.x + "px", top: start.y + "px", width: "0px", height: "0px" });
+      function restoreSelection() {
+        selection.override = before.override;
+        selection.array = before.array?.slice() ?? null;
+      }
+      function projectPoint(vector) {
+        const width_half = 0.5 * preview.canvas.width / window.devicePixelRatio;
+        const height_half = 0.5 * preview.canvas.height / window.devicePixelRatio;
+        vector.project(preview.camera);
+        return [vector.x * width_half + width_half, -vector.y * height_half + height_half];
+      }
+      function onMove(move) {
+        const x = Math.clamp(start.x + move.clientX - start.client_x, -2, preview.width);
+        const y = Math.clamp(start.y + move.clientY - start.client_y, -2, preview.height);
+        const rect_start = [Math.min(start.x, x), Math.min(start.y, y)];
+        const rect_end = [Math.max(start.x, x), Math.max(start.y, y)];
+        Object.assign(box.style, {
+          left: rect_start[0] + "px",
+          top: rect_start[1] + "px",
+          width: rect_end[0] - rect_start[0] + "px",
+          height: rect_end[1] - rect_start[1] + "px"
+        });
+        if (rect_end[0] - rect_start[0] + rect_end[1] - rect_start[1] > 40) activated = true;
+        if (!activated) return;
+        const context = { projectPoint, extend_selection: false, rect_start, rect_end, preview };
+        const cubes = Cube.all.filter((cube) => cube.visibility && (cube === clicked || Cube.preview_controller.viewportRectangleOverlap(cube, context)));
+        restoreSelection();
+        applyCubes(cubes, target, getOperation(move));
+        UVEditor.updateSelectionOutline();
+      }
+      function onUp(up) {
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onUp);
+        box.remove();
+        if (!activated) {
+          applyCubes(clicked ? [clicked] : [], target, getOperation(up));
+          UVEditor.updateSelectionOutline();
+        }
+        Undo.finishSelection("Select cubes");
+      }
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+    }
+    const original_canvas_click = tool.onCanvasClick;
+    tool.onCanvasClick = function(data) {
+      if (!isHytaleFormat()) return original_canvas_click?.call(this, data);
+      const cube = data?.element instanceof Cube ? data.element : null;
+      const event = data?.event;
+      if (event instanceof PointerEvent && Preview.selected && isCubeMode(event)) {
+        startBoxSelect(Preview.selected, event, cube);
+        return;
+      }
+      if (!cube) return original_canvas_click?.call(this, data);
+      const texture = cube.faces[data.face]?.getTexture() ?? UVEditor.texture;
+      if (texture) selectCubes([cube], texture, event instanceof MouseEvent ? event : void 0);
+    };
+    const original_texture_click = texture_click_tool.onTextureEditorClick;
+    texture_click_tool.onTextureEditorClick = function(texture, x, y, event) {
+      if (!texture || !isHytaleFormat() || !isCubeMode(event)) {
+        return original_texture_click?.call(this, texture, x, y, event);
+      }
+      const cubes = getCubesAtPixel(texture, Math.floor(x), Math.floor(y));
+      if (cubes.length) selectCubes(cubes, texture, event);
+      return false;
+    };
+    function onOutlinerClick(event) {
+      if (!Modes.paint || !isHytaleFormat() || Toolbox.selected.id != "selection_tool") return;
+      const texture = UVEditor.texture;
+      const row = event.target instanceof HTMLElement && event.target.closest(".outliner_node");
+      const node = row ? OutlinerNode.uuids[row.id] : null;
+      if (!texture || !node) return;
+      const cubes = [];
+      if (node instanceof Cube) cubes.push(node);
+      if (node instanceof Group) node.forEachChild((child) => {
+        if (child instanceof Cube) cubes.push(child);
+      }, Cube);
+      const visible = cubes.filter((cube) => cube.visibility);
+      if (visible.length) selectCubes(visible, texture, event);
+    }
+    const outliner_node = Panels.outliner.node;
+    outliner_node.addEventListener("click", onOutlinerClick);
+    track({
+      delete() {
+        outliner_node.removeEventListener("click", onOutlinerClick);
+        tool.onCanvasClick = original_canvas_click;
+        texture_click_tool.onTextureEditorClick = original_texture_click;
+      }
+    });
+  }
+
+  // src/element_mask/xray.ts
+  var TEXTURE_OPACITY = 0.3;
+  var TINT_OPACITY = 0.12;
+  var ALPHA_TEST = 0.05;
+  var DEPTH_RENDER_ORDER = 20;
+  var COLOUR_RENDER_ORDER = 21;
+  var SHADER_MAIN = /void\s+main\s*\(\s*(void)?\s*\)\s*\{/;
+  function setupMaskXray() {
+    const ghosts = /* @__PURE__ */ new Map();
+    const ghost_materials = /* @__PURE__ */ new Map();
+    const selected_materials = /* @__PURE__ */ new Map();
+    const no_material = new THREE.MeshBasicMaterial({ visible: false });
+    const selection_mask = { value: null };
+    let mask_key = null;
+    let masked = null;
+    const scene2 = Canvas.scene;
+    const container = new THREE.Object3D();
+    container.name = "hytale_mask_xray";
+    scene2.add(container);
+    Canvas.gizmos.push(container);
+    function getXrayMask() {
+      if (!Toolbox.selected.paintTool || Toolbox.selected.id == "selection_tool") return null;
+      return getActiveMaskElements();
+    }
+    function updateSelectionMask(texture) {
+      const version = getSelectionVersion();
+      if (mask_key && mask_key.texture === texture && mask_key.version === version) return;
+      mask_key = { texture, version };
+      const { width, height, array } = texture.selection;
+      const data = new Uint8Array(width * height);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          data[(height - 1 - y) * width + x] = array[y * width + x] ? 255 : 0;
+        }
+      }
+      const mask = new THREE.DataTexture(data, width, height, THREE.LuminanceFormat);
+      mask.magFilter = mask.minFilter = THREE.NearestFilter;
+      mask.unpackAlignment = 1;
+      mask.needsUpdate = true;
+      selection_mask.value?.dispose();
+      selection_mask.value = mask;
+    }
+    function getSelectedMaterial(source) {
+      if (!(source instanceof THREE.ShaderMaterial) || source !== UVEditor.texture?.getMaterial()) return no_material;
+      if (!SHADER_MAIN.test(source.fragmentShader)) return no_material;
+      let material = selected_materials.get(source);
+      if (!material) {
+        material = new THREE.ShaderMaterial({
+          // Same uniform objects, so texture, lighting and highlight updates carry over
+          uniforms: { ...source.uniforms, selection_mask },
+          vertexShader: source.vertexShader,
+          fragmentShader: source.fragmentShader.replace(
+            SHADER_MAIN,
+            "uniform sampler2D selection_mask;\n$&\n	if (texture2D(selection_mask, vUv).r < 0.5) discard;"
+          ),
+          transparent: true,
+          blending: source.blending,
+          side: source.side,
+          clipping: source.clipping
+        });
+        selected_materials.set(source, material);
+      }
+      return material;
+    }
+    function getGhostMaterials(source) {
+      let materials = ghost_materials.get(source);
+      if (!materials) {
+        const offset = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+        const depth = new THREE.MeshBasicMaterial({ ...offset, transparent: true, colorWrite: false, alphaTest: ALPHA_TEST });
+        const colour = new THREE.MeshBasicMaterial({ ...offset, transparent: true, depthWrite: false, depthFunc: THREE.LessEqualDepth });
+        materials = { depth, colour };
+        ghost_materials.set(source, materials);
+      }
+      const map = source instanceof THREE.ShaderMaterial ? source.uniforms.map?.value : null;
+      const texture = map instanceof THREE.Texture ? map : null;
+      for (const material of [materials.depth, materials.colour]) {
+        if (!texture != !material.map) material.needsUpdate = true;
+        material.map = texture;
+        material.side = source.side;
+      }
+      materials.colour.opacity = texture ? TEXTURE_OPACITY : TINT_OPACITY;
+      return materials;
+    }
+    const skipOffscreenDepth = (renderer, _scene, _camera, _geometry, material) => {
+      material.depthWrite = renderer.getRenderTarget() === null;
+    };
+    const skipOffscreenColour = (renderer, _scene, _camera, _geometry, material) => {
+      material.colorWrite = renderer.getRenderTarget() === null;
+    };
+    const skipOffscreen = (renderer, _scene, _camera, _geometry, material) => {
+      material.colorWrite = material.depthWrite = renderer.getRenderTarget() === null;
+    };
+    let muted = null;
+    const muteOnScreen = (renderer, _scene, _camera, _geometry, material) => {
+      if (renderer.getRenderTarget() !== null || !container.visible) return;
+      muted = { material, colorWrite: material.colorWrite, depthWrite: material.depthWrite };
+      material.colorWrite = material.depthWrite = false;
+    };
+    const unmute = () => {
+      if (!muted) return;
+      muted.material.colorWrite = muted.colorWrite;
+      muted.material.depthWrite = muted.depthWrite;
+      muted = null;
+    };
+    function createCopy(render_order, onBeforeRender2) {
+      const copy = new THREE.Mesh();
+      copy.matrixAutoUpdate = false;
+      copy.renderOrder = render_order;
+      copy.onBeforeRender = onBeforeRender2;
+      container.add(copy);
+      return copy;
+    }
+    function syncCopy(copy, mesh, visible, getMaterial) {
+      copy.visible = visible;
+      copy.geometry = mesh.geometry;
+      copy.material = Array.isArray(mesh.material) ? mesh.material.map(getMaterial) : getMaterial(mesh.material);
+      copy.matrix.copy(mesh.matrixWorld);
+      copy.matrixWorldNeedsUpdate = true;
+    }
+    function hasVisibleParents(object) {
+      for (let parent = object.parent; parent; parent = parent.parent) {
+        if (!parent.visible) return false;
+        if (parent === scene2) return true;
+      }
+      return false;
+    }
+    function ghostCube(cube, is_masked) {
+      const mesh = cube.mesh;
+      let ghost = ghosts.get(cube);
+      if (ghost && (ghost.mesh !== mesh || ghost.masked !== is_masked)) {
+        unghostCube(cube);
+        ghost = void 0;
+      }
+      if (!mesh) return;
+      if (!ghost) {
+        ghost = {
+          mesh,
+          masked: is_masked,
+          depth: createCopy(DEPTH_RENDER_ORDER, skipOffscreenDepth),
+          colour: createCopy(COLOUR_RENDER_ORDER, skipOffscreenColour),
+          selected: is_masked ? createCopy(0, skipOffscreen) : null
+        };
+        if (is_masked) {
+          mesh.onBeforeRender = muteOnScreen;
+          mesh.onAfterRender = unmute;
+        }
+        ghosts.set(cube, ghost);
+      }
+      if (!is_masked) mesh.visible = false;
+      const visible = cube.visibility && hasVisibleParents(mesh);
+      syncCopy(ghost.depth, mesh, visible, (material) => getGhostMaterials(material).depth);
+      syncCopy(ghost.colour, mesh, visible, (material) => getGhostMaterials(material).colour);
+      if (ghost.selected) syncCopy(ghost.selected, mesh, visible, getSelectedMaterial);
+    }
+    function unghostCube(cube) {
+      const ghost = ghosts.get(cube);
+      if (!ghost) return;
+      container.remove(ghost.depth, ghost.colour);
+      if (ghost.selected) container.remove(ghost.selected);
+      if (ghost.masked) {
+        ghost.mesh.onBeforeRender = THREE.Object3D.prototype.onBeforeRender;
+        ghost.mesh.onAfterRender = THREE.Object3D.prototype.onAfterRender;
+      } else {
+        ghost.mesh.visible = cube.visibility;
+      }
+      ghosts.delete(cube);
+    }
+    function disposeMaterials() {
+      ghost_materials.forEach(({ depth, colour }) => {
+        depth.dispose();
+        colour.dispose();
+      });
+      ghost_materials.clear();
+      selected_materials.forEach((material) => material.dispose());
+      selected_materials.clear();
+      selection_mask.value?.dispose();
+      selection_mask.value = null;
+      mask_key = null;
+    }
+    function update() {
+      const elements = getXrayMask();
+      masked = elements && new Set(elements);
+      for (const [cube, ghost] of ghosts) {
+        if (!masked || cube.mesh !== ghost.mesh) unghostCube(cube);
+      }
+      if (!masked) {
+        if (ghost_materials.size) disposeMaterials();
+        return;
+      }
+      updateSelectionMask(UVEditor.texture);
+      for (const cube of Cube.all) {
+        ghostCube(cube, masked.has(cube));
+      }
+    }
+    const frame_listener = Blockbench.on("render_frame", update);
+    function onUpdateVisibility({ element }) {
+      if (masked && element instanceof Cube && !masked.has(element)) ghostCube(element, false);
+    }
+    Cube.preview_controller.on("update_visibility", onUpdateVisibility);
+    const { onBeforeRender, onAfterRender } = scene2;
+    function showCubesWithoutGizmos(show) {
+      if (container.visible) return;
+      ghosts.forEach((ghost, cube) => {
+        if (!ghost.masked) ghost.mesh.visible = show && cube.visibility;
+      });
+    }
+    scene2.onBeforeRender = (...args) => {
+      showCubesWithoutGizmos(true);
+      onBeforeRender.apply(scene2, args);
+    };
+    scene2.onAfterRender = (...args) => {
+      showCubesWithoutGizmos(false);
+      onAfterRender.apply(scene2, args);
+    };
+    track(frame_listener, {
+      delete() {
+        Cube.preview_controller.removeListener("update_visibility", onUpdateVisibility);
+        scene2.onBeforeRender = onBeforeRender;
+        scene2.onAfterRender = onAfterRender;
+        for (const cube of ghosts.keys()) unghostCube(cube);
+        disposeMaterials();
+        no_material.dispose();
+        scene2.remove(container);
+        Canvas.gizmos.remove(container);
+      }
+    });
+  }
+
+  // src/element_mask/index.ts
+  function setupElementMask() {
+    setupMaskState();
+    setupElementPicking();
+    setupMaskXray();
+  }
+
   // src/plugin.ts
   BBPlugin.register("hytale_plugin", {
     title: "Hytale Models",
@@ -11621,6 +12165,7 @@ void main() {
       setupUVLinkVariants();
       setupUVDragView();
       setupInGameRendering();
+      setupElementMask();
       let panel_setup_listener;
       function showCollectionPanel() {
         const local_storage_key = "hytale_plugin:collection_panel_setup";

@@ -1727,7 +1727,8 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
             fullbright: "Always Lit",
             reflective: "Reflective"
           } },
-          onChange() {
+          onChange(value, elements) {
+            Canvas.updateView({ elements, element_aspects: { faces: true } });
           }
         }
       }
@@ -1739,7 +1740,7 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
         element_panel: {
           input: { label: "Double Sided", type: "checkbox" },
           onChange() {
-            Canvas.updateView({ elements: Cube.all, element_aspects: { transform: true } });
+            Canvas.updateView({ elements: Cube.all, element_aspects: { transform: true, faces: true } });
           }
         }
       }
@@ -5823,6 +5824,1167 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/ingame_rendering/shading.ts
+  var SHADING_MODE_IDS = {
+    standard: 0,
+    flat: 1,
+    fullbright: 2,
+    reflective: 3
+  };
+  var PASS_COLOR = 0;
+  var PASS_GBUFFER = 1;
+  var AO_EXPONENT = `
+const vec3 BRIGHTNESS_COEFFICIENTS = vec3(0.299, 0.587, 0.114);
+const float SUN_OCCLUSION = 1.0;
+float aoBrightness(vec3 albedo) {
+	return min(0.5, dot(BRIGHTNESS_COEFFICIENTS, albedo));
+}
+float aoExponent(float brightness) {
+	return (2.5 - SUN_OCCLUSION) * (1.0 - brightness);
+}`;
+  var VERTEX_SHADER = `
+attribute float highlight;
+#include <common>
+#include <clipping_planes_pars_vertex>
+
+centroid varying vec2 vUv;
+varying vec3 vPositionWS;
+varying float lift;
+
+void main() {
+	if (highlight == 2.0) {
+		lift = 0.22;
+	} else if (highlight == 1.0) {
+		lift = 0.1;
+	} else {
+		lift = 0.0;
+	}
+	vUv = uv;
+	vPositionWS = (modelMatrix * vec4(position, 1.0)).xyz;
+	vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+	#include <clipping_planes_vertex>
+	gl_Position = projectionMatrix * mvPosition;
+}`;
+  var FRAGMENT_SHADER = `
+#include <common>
+#include <clipping_planes_pars_fragment>
+${AO_EXPONENT}
+
+uniform sampler2D map;
+uniform vec3 uStaticLight;
+uniform int uPass;
+
+// GLSL 3 outputs, so the geometry pass writes both targets at once; the canvas takes only the first
+layout(location = 0) out highp vec4 pc_fragColor;
+layout(location = 1) out highp vec4 outLit;
+#define gl_FragColor pc_fragColor
+
+centroid varying vec2 vUv;
+varying vec3 vPositionWS;
+varying float lift;
+
+void main() {
+	vec4 color = texture2D(map, vUv);
+	if (color.a == 0.0) discard;
+
+	// Same face normal as the game: from screen-space derivatives, so back faces shade as seen
+	vec3 normalWS = normalize(cross(dFdx(vPositionWS), dFdy(vPositionWS)));
+
+	vec3 light;
+#if SHADING_MODE == 1
+	light = uStaticLight;
+#elif SHADING_MODE == 2
+	light = vec3(1.0);
+#else
+	float lightExpositionVertical = 0.4 * clamp(normalWS.y, 0.0, 1.0);
+	float lightExpositionHorizontal = 0.2 * abs(normalWS.z);
+	light = uStaticLight * (0.6 + max(lightExpositionVertical, lightExpositionHorizontal));
+#endif
+	vec3 lit = color.rgb * light;
+
+	if (uPass == ${PASS_GBUFFER}) {
+		// View-space normal, its length carrying what SSAO needs: 2 for no SSAO (fullbright), else 1 + brightness
+		vec3 normalVS = normalize(mat3(viewMatrix) * normalWS);
+	#if SHADING_MODE == 2
+		gl_FragColor = vec4(normalVS * 2.0, 1.0);
+	#else
+		gl_FragColor = vec4(normalVS * (1.0 + aoBrightness(color.rgb)), 1.0);
+	#endif
+		outLit = vec4(lit, 1.0);
+	} else {
+		gl_FragColor = vec4(lift + lit, color.a);
+
+		// Blockbench's hover and selection highlight
+		if (lift > 0.2) {
+			gl_FragColor.r = gl_FragColor.r * 0.6;
+			gl_FragColor.g = gl_FragColor.g * 0.7;
+		}
+	}
+	#include <clipping_planes_fragment>
+}`;
+
+  // src/ingame_rendering/passes.ts
+  var IN_GAME_LAYER = 20;
+  var QUAD_VERTEX = `
+varying vec2 vUv;
+void main() {
+	vUv = uv;
+	gl_Position = vec4(position.xy, 0.0, 1.0);
+}`;
+  var FullscreenQuad = class {
+    scene = new THREE.Scene();
+    camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+    materials = [];
+    constructor() {
+      this.mesh.frustumCulled = false;
+      this.scene.add(this.mesh);
+    }
+    material(fragmentShader, uniforms, defines = {}) {
+      let material = new THREE.ShaderMaterial({
+        uniforms,
+        defines,
+        vertexShader: QUAD_VERTEX,
+        fragmentShader,
+        depthTest: false,
+        depthWrite: false
+      });
+      this.materials.push(material);
+      return material;
+    }
+    draw(renderer, material, target) {
+      this.mesh.material = material;
+      renderer.setRenderTarget(target);
+      renderer.render(this.scene, this.camera);
+    }
+    dispose() {
+      this.mesh.geometry.dispose();
+      this.materials.forEach((material) => material.dispose());
+    }
+  };
+  function withRendererState(renderer, run) {
+    let target = renderer.getRenderTarget();
+    let clear_color = renderer.getClearColor(new THREE.Color());
+    let clear_alpha = renderer.getClearAlpha();
+    let auto_clear = renderer.autoClear;
+    try {
+      renderer.autoClear = false;
+      return run(target);
+    } finally {
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(clear_color, clear_alpha);
+      renderer.autoClear = auto_clear;
+    }
+  }
+  function renderInGameLayer(renderer, scene2, camera, target) {
+    let layers = camera.layers.mask;
+    let background = scene2.background;
+    let auto_update = scene2.autoUpdate;
+    try {
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(0, 0);
+      renderer.clear(true, true, false);
+      camera.layers.set(IN_GAME_LAYER);
+      scene2.background = null;
+      scene2.autoUpdate = false;
+      renderer.render(scene2, camera);
+    } finally {
+      camera.layers.mask = layers;
+      scene2.background = background;
+      scene2.autoUpdate = auto_update;
+    }
+  }
+
+  // src/ingame_rendering/bloom.ts
+  var LEVEL_INTENSITIES = [1, 2, 3, 4, 5];
+  var GLOBAL_INTENSITY = 0.3;
+  var REFERENCE_HALF_HEIGHT = 540;
+  var REFERENCE_LEVEL_COUNT = 5;
+  var MAX_LEVELS = 10;
+  var SELECT_FRAGMENT = `
+${AO_EXPONENT}
+uniform sampler2D tNormal;
+uniform sampler2D tLit;
+uniform sampler2D tAO;
+uniform vec2 uPixelSize;
+varying vec2 vUv;
+
+vec3 select(vec2 uv) {
+	vec4 normal = texture2D(tNormal, uv);
+	if (normal.a < 0.5) return vec3(0.0);
+	vec3 lit = texture2D(tLit, uv).rgb;
+	float meta = length(normal.rgb);
+	vec3 selected;
+	if (meta > 1.75) {
+		selected = pow(lit, vec3(8.0)) + pow(lit, vec3(5.0)) * 0.04;
+	} else {
+		lit *= pow(texture2D(tAO, uv).r, aoExponent(meta - 1.0));
+		selected = pow(lit, vec3(5.0)) * 0.04;
+	}
+	return clamp(selected, 0.0, 1.0);
+}
+
+void main() {
+	vec3 color = select(vUv + vec2(-0.5, -0.5) * uPixelSize)
+		+ select(vUv + vec2(0.5, -0.5) * uPixelSize)
+		+ select(vUv + vec2(-0.5, 0.5) * uPixelSize)
+		+ select(vUv + vec2(0.5, 0.5) * uPixelSize);
+	gl_FragColor = vec4(color * 0.25, 1.0);
+}`;
+  var DOWNSAMPLE_FRAGMENT = `
+uniform sampler2D tSource;
+uniform vec2 uPixelSize;
+varying vec2 vUv;
+void main() {
+	vec3 color = texture2D(tSource, vUv + vec2(-0.5, -0.5) * uPixelSize).rgb
+		+ texture2D(tSource, vUv + vec2(0.5, -0.5) * uPixelSize).rgb
+		+ texture2D(tSource, vUv + vec2(-0.5, 0.5) * uPixelSize).rgb
+		+ texture2D(tSource, vUv + vec2(0.5, 0.5) * uPixelSize).rgb;
+	gl_FragColor = vec4(color * 0.25, 1.0);
+}`;
+  var UPSAMPLE_FRAGMENT = `
+uniform sampler2D tColor;
+uniform sampler2D tLowRes;
+uniform vec2 uPixelSize;
+uniform float uScale;
+uniform vec2 uIntensity;
+varying vec2 vUv;
+void main() {
+	vec3 color = vec3(0.0);
+	for (int i = -1; i <= 1; i++) {
+		for (int j = -1; j <= 1; j++) {
+			float weight = (2.0 - abs(float(i))) * (2.0 - abs(float(j))) * 0.0625;
+			color += texture2D(tLowRes, vUv + uScale * uPixelSize * vec2(float(i), float(j))).rgb * weight;
+		}
+	}
+	gl_FragColor = vec4(color * uIntensity.x + texture2D(tColor, vUv).rgb * uIntensity.y, 1.0);
+}`;
+  var COMPOSITE_FRAGMENT = `
+uniform sampler2D tBloom;
+uniform float uIntensity;
+varying vec2 vUv;
+void main() {
+	gl_FragColor = vec4((1.0 - exp(-texture2D(tBloom, vUv).rgb)) * uIntensity, 1.0);
+}`;
+  var ADD_FRAGMENT = `
+uniform sampler2D tBloom;
+varying vec2 vUv;
+void main() {
+	gl_FragColor = vec4(texture2D(tBloom, vUv).rgb, 0.0);
+}`;
+  function getLevelWeight(level, level_count) {
+    let index = level + LEVEL_INTENSITIES.length - level_count;
+    if (index < 0) return 0;
+    if (level > 0) return LEVEL_INTENSITIES[index];
+    let weight = 0;
+    for (let i = 0; i <= index; i++) weight += LEVEL_INTENSITIES[i];
+    return weight;
+  }
+  var GameBloom = class {
+    targets = /* @__PURE__ */ new Map();
+    quad = new FullscreenQuad();
+    select = this.quad.material(SELECT_FRAGMENT, {
+      tNormal: { value: null },
+      tLit: { value: null },
+      tAO: { value: null },
+      uPixelSize: { value: new THREE.Vector2() }
+    });
+    downsample = this.quad.material(DOWNSAMPLE_FRAGMENT, { tSource: { value: null }, uPixelSize: { value: new THREE.Vector2() } });
+    upsample = this.quad.material(UPSAMPLE_FRAGMENT, {
+      tColor: { value: null },
+      tLowRes: { value: null },
+      uPixelSize: { value: new THREE.Vector2() },
+      uScale: { value: 1 },
+      uIntensity: { value: new THREE.Vector2() }
+    });
+    composite = this.quad.material(COMPOSITE_FRAGMENT, { tBloom: { value: null }, uIntensity: { value: GLOBAL_INTENSITY } });
+    add = this.quad.material(ADD_FRAGMENT, { tBloom: { value: null } });
+    constructor() {
+      Object.assign(this.add, {
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneFactor,
+        blendSrcAlpha: THREE.ZeroFactor,
+        blendDstAlpha: THREE.OneFactor,
+        transparent: true
+      });
+    }
+    getTargets(renderer) {
+      let size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      let targets = this.targets.get(renderer);
+      if (targets && targets.width == size.x && targets.height == size.y) return targets;
+      if (targets) this.disposeTargets(targets);
+      let type = renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
+      let create = (width, height) => new THREE.WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type,
+        depthBuffer: false,
+        stencilBuffer: false
+      });
+      let half_height = Math.max(1, size.y >> 1);
+      let levels = Math.log2(half_height / REFERENCE_HALF_HEIGHT) + REFERENCE_LEVEL_COUNT + 0.5;
+      let level_count = Math.min(Math.max(Math.floor(levels), 2), MAX_LEVELS);
+      targets = {
+        width: size.x,
+        height: size.y,
+        level_count,
+        tent_scale: 0.5 + levels - Math.floor(levels),
+        blur_x: [],
+        blur_y: []
+      };
+      for (let level = 0; level < level_count; level++) {
+        targets.blur_x.push(create(size.x >> level + 1, size.y >> level + 1));
+        if (level < level_count - 1) targets.blur_y.push(create(size.x >> level + 1, size.y >> level + 1));
+      }
+      this.targets.set(renderer, targets);
+      return targets;
+    }
+    /** Adds the game's bloom of the in-game cubes on top of what the renderer last drew to its canvas */
+    render(renderer, gbuffer, ao) {
+      let t = this.getTargets(renderer);
+      withRendererState(renderer, (canvas_target) => {
+        let select = this.select.uniforms;
+        select.tNormal.value = gbuffer.normal;
+        select.tLit.value = gbuffer.lit;
+        select.tAO.value = ao;
+        select.uPixelSize.value.set(1 / gbuffer.width, 1 / gbuffer.height);
+        this.quad.draw(renderer, this.select, t.blur_x[0]);
+        let source = t.blur_x[0];
+        for (let level = 1; level < t.level_count; level++) {
+          this.downsample.uniforms.tSource.value = source.texture;
+          this.downsample.uniforms.uPixelSize.value.set(1 / source.width, 1 / source.height);
+          this.quad.draw(renderer, this.downsample, t.blur_x[level]);
+          source = t.blur_x[level];
+        }
+        let low_res = t.blur_x[t.level_count - 1];
+        for (let level = t.level_count - 2; level >= 0; level--) {
+          let uniforms = this.upsample.uniforms;
+          uniforms.tColor.value = t.blur_x[level].texture;
+          uniforms.tLowRes.value = low_res.texture;
+          uniforms.uPixelSize.value.set(1 / low_res.width, 1 / low_res.height);
+          uniforms.uScale.value = t.tent_scale;
+          uniforms.uIntensity.value.set(
+            level == t.level_count - 2 ? getLevelWeight(level + 1, t.level_count) : 1,
+            getLevelWeight(level, t.level_count)
+          );
+          this.quad.draw(renderer, this.upsample, t.blur_y[level]);
+          low_res = t.blur_y[level];
+        }
+        this.composite.uniforms.tBloom.value = t.blur_y[0].texture;
+        this.quad.draw(renderer, this.composite, t.blur_x[0]);
+        this.add.uniforms.tBloom.value = t.blur_x[0].texture;
+        this.quad.draw(renderer, this.add, canvas_target);
+      });
+    }
+    disposeTargets(targets) {
+      targets.blur_x.forEach((target) => target.dispose());
+      targets.blur_y.forEach((target) => target.dispose());
+    }
+    dispose() {
+      this.targets.forEach((targets) => this.disposeTargets(targets));
+      this.targets.clear();
+      this.quad.dispose();
+    }
+  };
+
+  // src/ingame_rendering/gbuffer.ts
+  var GameGBuffer = class {
+    constructor(pass) {
+      this.pass = pass;
+    }
+    buffers = /* @__PURE__ */ new Map();
+    getBuffer(renderer) {
+      let size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      let buffer = this.buffers.get(renderer);
+      if (buffer && buffer.width == size.x && buffer.height == size.y) return buffer;
+      if (buffer) this.disposeBuffer(buffer);
+      let target = new THREE.WebGLMultipleRenderTargets(size.x, size.y, 2);
+      for (let texture of target.texture) {
+        texture.type = THREE.HalfFloatType;
+        texture.format = THREE.RGBAFormat;
+        texture.minFilter = THREE.NearestFilter;
+        texture.magFilter = THREE.NearestFilter;
+        texture.generateMipmaps = false;
+      }
+      Object.assign(target.texture, { encoding: renderer.outputEncoding });
+      let depth = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedIntType);
+      target.depthTexture = depth;
+      buffer = { width: size.x, height: size.y, target, normal: target.texture[0], lit: target.texture[1], depth };
+      this.buffers.set(renderer, buffer);
+      return buffer;
+    }
+    render(renderer, scene2, camera) {
+      let buffer = this.getBuffer(renderer);
+      withRendererState(renderer, () => {
+        this.pass.value = PASS_GBUFFER;
+        try {
+          renderInGameLayer(renderer, scene2, camera, buffer.target);
+        } finally {
+          this.pass.value = PASS_COLOR;
+        }
+      });
+      return buffer;
+    }
+    disposeBuffer(buffer) {
+      buffer.depth.dispose();
+      buffer.target.texture.forEach((texture) => texture.dispose());
+      buffer.target.dispose();
+    }
+    dispose() {
+      this.buffers.forEach((buffer) => this.disposeBuffer(buffer));
+      this.buffers.clear();
+    }
+  };
+
+  // src/ingame_rendering/ssao.ts
+  var SAMPLES_COUNT = 12;
+  var GOLDEN_ANGLE = 2.4;
+  var RADIUS = 0.75;
+  var RADIUS_PROJECTED_SCALE = 500 / 1920;
+  var GAME_FOV = 75;
+  var GROUND_EXTENT = 128;
+  var DEPTH_PACKING = `
+vec2 packLinearDepth(float key) {
+	float temp = floor(key * 256.0);
+	return vec2(temp * (1.0 / 256.0), key * 256.0 - temp);
+}
+float unpackLinearDepth(vec2 p) {
+	return p.x * (256.0 / 257.0) + p.y * (1.0 / 257.0);
+}`;
+  var VIEW_DEPTH = `
+#include <packing>
+
+uniform sampler2D tDepth;
+uniform vec4 uProjInfo;
+uniform bool uOrtho;
+uniform float uCameraNear;
+uniform float uCameraFar;
+uniform float uUnitScale;
+// The ground plane in view space, and view space to world, both in game units
+uniform vec4 uGroundPlane;
+uniform mat4 uViewToWorld;
+
+const float FAR_CLIP = 1024.0;
+const float GROUND_EXTENT = ${GROUND_EXTENT.toFixed(1)};
+
+vec3 positionFromLinearDepth(vec2 uv, float depth) {
+	if (uOrtho) return vec3(uv * uProjInfo.xy + uProjInfo.zw, depth);
+	return vec3((uv * uProjInfo.xy + uProjInfo.zw) * depth, depth);
+}
+
+// The far plane where no cube was drawn
+float cubeDepth(vec2 uv) {
+	float depth = texture2D(tDepth, uv).r;
+	if (depth >= 1.0) return -FAR_CLIP;
+	float viewZ = uOrtho ? orthographicDepthToViewZ(depth, uCameraNear, uCameraFar) : perspectiveDepthToViewZ(depth, uCameraNear, uCameraFar);
+	return max(viewZ * uUnitScale, -FAR_CLIP);
+}
+
+// Where the ground shows its upper side, within its extent and the near plane; the far plane elsewhere
+float groundDepth(vec2 uv) {
+	vec3 n = uGroundPlane.xyz;
+	vec2 k = uv * uProjInfo.xy + uProjInfo.zw;
+	float depth;
+	if (uOrtho) {
+		if (n.z <= 0.0) return -FAR_CLIP;
+		depth = -(uGroundPlane.w + dot(n.xy, k)) / n.z;
+	} else {
+		float denominator = dot(n.xy, k) + n.z;
+		if (uGroundPlane.w <= 0.0 || denominator <= 0.0) return -FAR_CLIP;
+		depth = -uGroundPlane.w / denominator;
+		if (depth > -uCameraNear * uUnitScale) return -FAR_CLIP;
+	}
+	vec3 world = (uViewToWorld * vec4(positionFromLinearDepth(uv, depth), 1.0)).xyz;
+	if (abs(world.x) > GROUND_EXTENT || abs(world.z) > GROUND_EXTENT) return -FAR_CLIP;
+	return max(depth, -FAR_CLIP);
+}`;
+  var LINEAR_Z_FRAGMENT = `
+${VIEW_DEPTH}
+varying vec2 vUv;
+void main() {
+	gl_FragColor = vec4(max(cubeDepth(vUv), groundDepth(vUv)), 0.0, 0.0, 1.0);
+}`;
+  var SSAO_FRAGMENT = `
+${VIEW_DEPTH}
+${DEPTH_PACKING}
+
+uniform sampler2D tLinearZ;
+uniform sampler2D tNormal;
+uniform sampler2D tHistory;
+uniform vec2 uViewportSize;
+uniform mat4 uReproject;
+uniform float uTemporalSampleOffset;
+uniform vec2 uSamplesData[SAMPLES_COUNT];
+uniform float uRadiusProjected;
+varying vec2 vUv;
+
+const float BIAS_NEAR = 0.075;
+const float BIAS_FAR = 0.25;
+const float SSAO_FAR_Z = 90.0;
+const float OCCLUSION_MAX = 0.3;
+const float OCCLUSION_STRENGTH = 3.0;
+const float RADIUS2 = RADIUS * RADIUS;
+const float TWO_PI = 2.0 * 3.1415;
+
+float linearDepth(vec2 uv) {
+	return texture2D(tLinearZ, uv).r;
+}
+
+float interleavedGradientNoise(vec2 position) {
+	const vec3 magic = vec3(0.06711056, 4.0 * 0.00583715, 52.9829189);
+	return fract(magic.z * fract(dot(position, magic.xy)));
+}
+
+float sampleAO(vec3 positionVS, vec3 normalVS, float ssDiskRadius, vec2 sampleData, float noise, float bias) {
+	float radiusFactor = sampleData.x;
+	float angle = sampleData.y + TWO_PI * noise;
+	vec2 unitOffset = vec2(radiusFactor * cos(angle), radiusFactor * sin(angle));
+	// Samples taken vertically are slightly more important
+	unitOffset.x *= 0.75;
+	vec2 screenUV = radiusFactor * ssDiskRadius * unitOffset / uViewportSize + vUv;
+	vec3 v = positionFromLinearDepth(screenUV, linearDepth(screenUV)) - positionVS;
+	float vv = dot(v, v);
+	float vn = dot(v, normalVS);
+	return 4.0 * max(1.0 - vv / RADIUS2, 0.0) * max(vn - bias, 0.0);
+}
+
+// Blends in last frame's blurred AO where the same surface was, so the result settles over a few frames
+float temporalFiltering(float ao, vec3 positionVS, float linear01Depth) {
+	vec4 projected = uReproject * vec4(positionVS, 1.0);
+	vec2 previousUV = projected.xy / projected.w * 0.5 + 0.5;
+	vec4 cached = texture2D(tHistory, previousUV);
+	float depthVariation = unpackLinearDepth(cached.gb) / linear01Depth;
+	float depthSimilarity = clamp(pow(depthVariation, 4.0) - 0.1, 0.0, 1.0);
+	float velocity = length(previousUV - vUv) * 250.0;
+	float velocitySimilarity = clamp(1.0 / velocity, 0.0, 1.0);
+	return mix(ao, cached.r, 0.95 * depthSimilarity * velocitySimilarity);
+}
+
+void main() {
+	float ao = 1.0;
+	float depth = linearDepth(vUv);
+	float linear01Depth = -depth / FAR_CLIP;
+	vec3 positionVS = positionFromLinearDepth(vUv, depth);
+	float ssaoDistanceScale = length(positionVS) / SSAO_FAR_Z;
+	// A cube in front of the ground; elsewhere the ground's AO, which only bloom and the blur see
+	bool onCube = texture2D(tNormal, vUv).a > 0.5 && cubeDepth(vUv) > groundDepth(vUv);
+	if (ssaoDistanceScale < 1.0) {
+		vec3 normalVS = onCube ? normalize(texture2D(tNormal, vUv).rgb) : uGroundPlane.xyz;
+		float ssDiskRadius = uOrtho ? uRadiusProjected : uRadiusProjected / max(-positionVS.z, 0.1);
+		float bias = mix(BIAS_NEAR, BIAS_FAR, ssaoDistanceScale);
+		float noise = interleavedGradientNoise(gl_FragCoord.xy) + uTemporalSampleOffset;
+		float occlusion = 0.0;
+		for (int i = 0; i < SAMPLES_COUNT; i++) {
+			occlusion += sampleAO(positionVS, normalVS, ssDiskRadius, uSamplesData[i], noise, bias);
+		}
+		occlusion /= float(SAMPLES_COUNT);
+		ao = 1.0 - clamp(OCCLUSION_STRENGTH * occlusion, 0.0, OCCLUSION_MAX);
+		// Faded out near the camera and with distance
+		ao = mix(ao, 1.0, 1.0 - clamp(-0.3 * positionVS.z, 0.0, 1.0));
+		ao = mix(ao, 1.0, clamp(ssaoDistanceScale, 0.0, 1.0));
+		ao = temporalFiltering(ao, positionVS, linear01Depth);
+	}
+	// Averages each 2x2 quad, respecting depth edges
+	if (abs(dFdx(positionVS.z)) < 0.2) ao -= dFdx(ao) * (mod(floor(gl_FragCoord.x), 2.0) - 0.5);
+	if (abs(dFdy(positionVS.z)) < 0.2) ao -= dFdy(ao) * (mod(floor(gl_FragCoord.y), 2.0) - 0.5);
+	gl_FragColor = vec4(ao, packLinearDepth(linear01Depth), onCube ? 1.0 : 0.0);
+}`;
+  var BLUR_FRAGMENT = `
+${DEPTH_PACKING}
+
+uniform sampler2D tSource;
+uniform vec2 uPixelSize;
+uniform vec2 uDirection;
+varying vec2 vUv;
+
+void addTaps(float offset, float weight, float linear01Depth, float scale, inout float ao, inout float totalWeight) {
+	vec4 a = texture2D(tSource, vUv + uDirection * offset * uPixelSize * scale);
+	vec4 b = texture2D(tSource, vUv - uDirection * offset * uPixelSize * scale);
+	float weightA = 1.0 / (0.00001 + abs(unpackLinearDepth(a.gb) - linear01Depth));
+	float weightB = 1.0 / (0.00001 + abs(unpackLinearDepth(b.gb) - linear01Depth));
+	totalWeight += weight * (weightA + weightB);
+	ao += (a.r * weightA + b.r * weightB) * weight;
+}
+
+void main() {
+	vec4 texel = texture2D(tSource, vUv);
+	float linear01Depth = unpackLinearDepth(texel.gb);
+	if (linear01Depth < 1.0) {
+		float scale = clamp(0.01 / linear01Depth, 0.1, 1.0);
+		float totalWeight = 923.99;
+		float ao = texel.r * 923.99;
+		addTaps(1.0, 792.0, linear01Depth, scale, ao, totalWeight);
+		addTaps(2.0, 494.99, linear01Depth, scale, ao, totalWeight);
+		addTaps(3.0, 220.0, linear01Depth, scale, ao, totalWeight);
+		addTaps(4.0, 65.99, linear01Depth, scale, ao, totalWeight);
+		texel.r = ao / totalWeight;
+	}
+	gl_FragColor = texel;
+}`;
+  var APPLY_FRAGMENT = `
+${AO_EXPONENT}
+uniform sampler2D tNormal;
+uniform sampler2D tAO;
+varying vec2 vUv;
+
+void main() {
+	vec4 normal = texture2D(tNormal, vUv);
+	vec4 ao = texture2D(tAO, vUv);
+	float meta = length(normal.rgb);
+	float factor = 1.0;
+	if (ao.a > 0.5 && meta < 1.75) {
+		factor = pow(ao.r, aoExponent(meta - 1.0));
+	}
+	gl_FragColor = vec4(vec3(factor), 1.0);
+}`;
+  var GameSSAO = class {
+    targets = /* @__PURE__ */ new Map();
+    quad = new FullscreenQuad();
+    // Shared by the passes that read the view depth
+    view_depth = {
+      tDepth: { value: null },
+      uProjInfo: { value: new THREE.Vector4() },
+      uOrtho: { value: false },
+      uCameraNear: { value: 1 },
+      uCameraFar: { value: 1 },
+      uUnitScale: { value: 1 },
+      uGroundPlane: { value: new THREE.Vector4() },
+      uViewToWorld: { value: new THREE.Matrix4() }
+    };
+    linear_z = this.quad.material(LINEAR_Z_FRAGMENT, this.view_depth);
+    ssao = this.quad.material(SSAO_FRAGMENT, {
+      ...this.view_depth,
+      tLinearZ: { value: null },
+      tNormal: { value: null },
+      tHistory: { value: null },
+      uViewportSize: { value: new THREE.Vector2() },
+      uReproject: { value: new THREE.Matrix4() },
+      uTemporalSampleOffset: { value: 0 },
+      uRadiusProjected: { value: 1 },
+      uSamplesData: { value: Array.from({ length: SAMPLES_COUNT }, (_, i) => new THREE.Vector2(
+        Math.sqrt(i + 0.5) / Math.sqrt(SAMPLES_COUNT),
+        i * GOLDEN_ANGLE
+      )) }
+    }, { SAMPLES_COUNT, RADIUS });
+    blur = this.quad.material(BLUR_FRAGMENT, {
+      tSource: { value: null },
+      uPixelSize: { value: new THREE.Vector2() },
+      uDirection: { value: new THREE.Vector2() }
+    });
+    apply = this.quad.material(APPLY_FRAGMENT, { tNormal: { value: null }, tAO: { value: null } });
+    // Stands in for the AO when it is switched off
+    no_occlusion = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    constructor() {
+      this.ssao.extensions.derivatives = true;
+      this.no_occlusion.needsUpdate = true;
+      Object.assign(this.apply, {
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.DstColorFactor,
+        blendDst: THREE.ZeroFactor,
+        blendSrcAlpha: THREE.ZeroFactor,
+        blendDstAlpha: THREE.OneFactor,
+        transparent: true
+      });
+    }
+    getTargets(renderer) {
+      let size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      let targets = this.targets.get(renderer);
+      if (targets && targets.width == size.x && targets.height == size.y) return targets;
+      if (targets) this.disposeTargets(targets);
+      let create = () => new THREE.WebGLRenderTarget(size.x, size.y, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        depthBuffer: false,
+        stencilBuffer: false
+      });
+      targets = {
+        width: size.x,
+        height: size.y,
+        linear_z: new THREE.WebGLRenderTarget(size.x, size.y, {
+          minFilter: THREE.NearestFilter,
+          magFilter: THREE.NearestFilter,
+          format: THREE.RedFormat,
+          type: THREE.HalfFloatType,
+          depthBuffer: false,
+          stencilBuffer: false
+        }),
+        raw: create(),
+        blur_tmp: create(),
+        blurred: create(),
+        frame: 0,
+        previous_view_projection: null
+      };
+      this.targets.set(renderer, targets);
+      return targets;
+    }
+    /** Darkens what the renderer last drew to its canvas by the game's SSAO, and returns the AO for bloom.
+     * unit_scale is game units per Blockbench unit */
+    render(renderer, camera, gbuffer, unit_scale) {
+      let t = this.getTargets(renderer);
+      withRendererState(renderer, (canvas_target) => {
+        let e = camera.projectionMatrix.elements;
+        let ortho = camera instanceof THREE.OrthographicCamera;
+        let d = this.view_depth;
+        d.tDepth.value = gbuffer.depth;
+        d.uOrtho.value = ortho;
+        d.uCameraNear.value = camera.near;
+        d.uCameraFar.value = camera.far;
+        d.uUnitScale.value = unit_scale;
+        let radius_projected = RADIUS * RADIUS_PROJECTED_SCALE * t.width;
+        if (ortho) {
+          let game_e5 = 1 / Math.tan(THREE.MathUtils.degToRad(GAME_FOV / 2));
+          d.uProjInfo.value.set(2 / e[0] * unit_scale, 2 / e[5] * unit_scale, (-1 - e[12]) / e[0] * unit_scale, (-1 - e[13]) / e[5] * unit_scale);
+          this.ssao.uniforms.uRadiusProjected.value = radius_projected * e[5] / unit_scale / game_e5;
+        } else {
+          d.uProjInfo.value.set(-2 / e[0], -2 / e[5], (1 - e[8]) / e[0], (1 - e[9]) / e[5]);
+          this.ssao.uniforms.uRadiusProjected.value = radius_projected;
+        }
+        let view = camera.matrixWorldInverse;
+        let normal = new THREE.Vector3(0, 1, 0).transformDirection(view);
+        let translation = new THREE.Vector3().setFromMatrixPosition(view);
+        d.uGroundPlane.value.set(normal.x, normal.y, normal.z, -normal.dot(translation) * unit_scale);
+        d.uViewToWorld.value.makeScale(unit_scale, unit_scale, unit_scale).multiply(camera.matrixWorld).multiply(new THREE.Matrix4().makeScale(1 / unit_scale, 1 / unit_scale, 1 / unit_scale));
+        this.quad.draw(renderer, this.linear_z, t.linear_z);
+        let u = this.ssao.uniforms;
+        u.tLinearZ.value = t.linear_z.texture;
+        u.tNormal.value = gbuffer.normal;
+        u.tHistory.value = t.blurred.texture;
+        u.uViewportSize.value.set(t.width, t.height);
+        let view_projection = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        let previous = t.previous_view_projection ?? view_projection;
+        u.uReproject.value.copy(previous).multiply(camera.matrixWorld).multiply(new THREE.Matrix4().makeScale(1 / unit_scale, 1 / unit_scale, 1 / unit_scale));
+        t.previous_view_projection = view_projection;
+        u.uTemporalSampleOffset.value = t.frame % SAMPLES_COUNT * Math.PI * 2 / SAMPLES_COUNT;
+        t.frame++;
+        this.quad.draw(renderer, this.ssao, t.raw);
+        this.blur.uniforms.uPixelSize.value.set(1 / t.width, 1 / t.height);
+        this.blur.uniforms.tSource.value = t.raw.texture;
+        this.blur.uniforms.uDirection.value.set(0, 1);
+        this.quad.draw(renderer, this.blur, t.blur_tmp);
+        this.blur.uniforms.tSource.value = t.blur_tmp.texture;
+        this.blur.uniforms.uDirection.value.set(1, 0);
+        this.quad.draw(renderer, this.blur, t.blurred);
+        this.apply.uniforms.tNormal.value = gbuffer.normal;
+        this.apply.uniforms.tAO.value = t.blurred.texture;
+        this.quad.draw(renderer, this.apply, canvas_target);
+      });
+      return t.blurred.texture;
+    }
+    disposeTargets(targets) {
+      [targets.linear_z, targets.raw, targets.blur_tmp, targets.blurred].forEach((target) => target.dispose());
+    }
+    dispose() {
+      this.no_occlusion.dispose();
+      this.targets.forEach((targets) => this.disposeTargets(targets));
+      this.targets.clear();
+      this.quad.dispose();
+    }
+  };
+
+  // src/ingame_rendering/antialiasing.ts
+  var FXAA_SHARPEN_FRAGMENT = `
+uniform sampler2D tColor;
+uniform vec2 uPixelSize;
+varying vec2 vUv;
+
+const float EDGE_THRESHOLD = 0.15;
+const float EDGE_THRESHOLD_MIN = 0.0;
+const float SUBPIX = 0.0;
+const float P0 = 1.5;
+const float P1 = 2.0;
+const float P2 = 8.0;
+const float SHARPEN_STRENGTH = 0.1;
+
+float luma(vec2 uv) {
+	return texture2D(tColor, uv).g;
+}
+float lumaOffset(vec2 uv, vec2 offset) {
+	return luma(uv + offset * uPixelSize);
+}
+
+vec4 fxaa(vec2 posM) {
+	vec2 rcpFrame = uPixelSize;
+	vec4 rgbyM = texture2D(tColor, posM);
+	float lumaM = rgbyM.g;
+	float lumaS = lumaOffset(posM, vec2(0.0, 1.0));
+	float lumaE = lumaOffset(posM, vec2(1.0, 0.0));
+	float lumaN = lumaOffset(posM, vec2(0.0, -1.0));
+	float lumaW = lumaOffset(posM, vec2(-1.0, 0.0));
+	float maxSM = max(lumaS, lumaM);
+	float minSM = min(lumaS, lumaM);
+	float maxESM = max(lumaE, maxSM);
+	float minESM = min(lumaE, minSM);
+	float maxWN = max(lumaN, lumaW);
+	float minWN = min(lumaN, lumaW);
+	float rangeMax = max(maxWN, maxESM);
+	float rangeMin = min(minWN, minESM);
+	float range = rangeMax - rangeMin;
+	if (range < max(EDGE_THRESHOLD_MIN, rangeMax * EDGE_THRESHOLD)) return rgbyM;
+
+	float lumaNW = lumaOffset(posM, vec2(-1.0, -1.0));
+	float lumaSE = lumaOffset(posM, vec2(1.0, 1.0));
+	float lumaNE = lumaOffset(posM, vec2(1.0, -1.0));
+	float lumaSW = lumaOffset(posM, vec2(-1.0, 1.0));
+	float lumaNS = lumaN + lumaS;
+	float lumaWE = lumaW + lumaE;
+	float subpixRcpRange = 1.0 / range;
+	float subpixNSWE = lumaNS + lumaWE;
+	float edgeHorz1 = (-2.0 * lumaM) + lumaNS;
+	float edgeVert1 = (-2.0 * lumaM) + lumaWE;
+	float lumaNESE = lumaNE + lumaSE;
+	float lumaNWNE = lumaNW + lumaNE;
+	float edgeHorz2 = (-2.0 * lumaE) + lumaNESE;
+	float edgeVert2 = (-2.0 * lumaN) + lumaNWNE;
+	float lumaNWSW = lumaNW + lumaSW;
+	float lumaSWSE = lumaSW + lumaSE;
+	float edgeHorz4 = (abs(edgeHorz1) * 2.0) + abs(edgeHorz2);
+	float edgeVert4 = (abs(edgeVert1) * 2.0) + abs(edgeVert2);
+	float edgeHorz3 = (-2.0 * lumaW) + lumaNWSW;
+	float edgeVert3 = (-2.0 * lumaS) + lumaSWSE;
+	float edgeHorz = abs(edgeHorz3) + edgeHorz4;
+	float edgeVert = abs(edgeVert3) + edgeVert4;
+	float subpixNWSWNESE = lumaNWSW + lumaNESE;
+	float lengthSign = rcpFrame.x;
+	bool horzSpan = edgeHorz >= edgeVert;
+	float subpixA = subpixNSWE * 2.0 + subpixNWSWNESE;
+	if (!horzSpan) lumaN = lumaW;
+	if (!horzSpan) lumaS = lumaE;
+	if (horzSpan) lengthSign = rcpFrame.y;
+	float subpixB = (subpixA * (1.0 / 12.0)) - lumaM;
+	float gradientN = lumaN - lumaM;
+	float gradientS = lumaS - lumaM;
+	float lumaNN = lumaN + lumaM;
+	float lumaSS = lumaS + lumaM;
+	bool pairN = abs(gradientN) >= abs(gradientS);
+	float gradient = max(abs(gradientN), abs(gradientS));
+	if (pairN) lengthSign = -lengthSign;
+	float subpixC = clamp(abs(subpixB) * subpixRcpRange, 0.0, 1.0);
+
+	vec2 posB = posM;
+	vec2 offNP = vec2(horzSpan ? rcpFrame.x : 0.0, horzSpan ? 0.0 : rcpFrame.y);
+	if (!horzSpan) posB.x += lengthSign * 0.5;
+	if (horzSpan) posB.y += lengthSign * 0.5;
+	vec2 posN = posB - offNP * P0;
+	vec2 posP = posB + offNP * P0;
+	float subpixD = ((-2.0) * subpixC) + 3.0;
+	float lumaEndN = luma(posN);
+	float subpixE = subpixC * subpixC;
+	float lumaEndP = luma(posP);
+	if (!pairN) lumaNN = lumaSS;
+	float gradientScaled = gradient * 1.0 / 4.0;
+	float lumaMM = lumaM - lumaNN * 0.5;
+	float subpixF = subpixD * subpixE;
+	bool lumaMLTZero = lumaMM < 0.0;
+	lumaEndN -= lumaNN * 0.5;
+	lumaEndP -= lumaNN * 0.5;
+	bool doneN = abs(lumaEndN) >= gradientScaled;
+	bool doneP = abs(lumaEndP) >= gradientScaled;
+	if (!doneN) posN -= offNP * P1;
+	bool doneNP = (!doneN) || (!doneP);
+	if (!doneP) posP += offNP * P1;
+	if (doneNP) {
+		if (!doneN) lumaEndN = luma(posN) - lumaNN * 0.5;
+		if (!doneP) lumaEndP = luma(posP) - lumaNN * 0.5;
+		doneN = abs(lumaEndN) >= gradientScaled;
+		doneP = abs(lumaEndP) >= gradientScaled;
+		if (!doneN) posN -= offNP * P2;
+		if (!doneP) posP += offNP * P2;
+	}
+
+	float dstN = horzSpan ? posM.x - posN.x : posM.y - posN.y;
+	float dstP = horzSpan ? posP.x - posM.x : posP.y - posM.y;
+	bool goodSpanN = (lumaEndN < 0.0) != lumaMLTZero;
+	bool goodSpanP = (lumaEndP < 0.0) != lumaMLTZero;
+	float spanLengthRcp = 1.0 / (dstP + dstN);
+	bool goodSpan = dstN < dstP ? goodSpanN : goodSpanP;
+	float subpixG = subpixF * subpixF;
+	float pixelOffset = (min(dstN, dstP) * (-spanLengthRcp)) + 0.5;
+	float pixelOffsetSubpix = max(goodSpan ? pixelOffset : 0.0, subpixG * SUBPIX);
+	if (!horzSpan) posM.x += pixelOffsetSubpix * lengthSign;
+	if (horzSpan) posM.y += pixelOffsetSubpix * lengthSign;
+	return texture2D(tColor, posM);
+}
+
+void main() {
+	vec4 color = fxaa(vUv);
+	// Sharpens against the neighbours before FXAA, to make up for its blur
+	vec4 sum = (4.0 * SHARPEN_STRENGTH + 1.0) * color
+		- SHARPEN_STRENGTH * texture2D(tColor, vUv + vec2(-uPixelSize.x, 0.0))
+		- SHARPEN_STRENGTH * texture2D(tColor, vUv + vec2(0.0, -uPixelSize.y))
+		- SHARPEN_STRENGTH * texture2D(tColor, vUv + vec2(0.0, uPixelSize.y))
+		- SHARPEN_STRENGTH * texture2D(tColor, vUv + vec2(uPixelSize.x, 0.0));
+	float alpha = clamp(sum.a, 0.0, 1.0);
+	gl_FragColor = vec4(clamp(sum.rgb, 0.0, alpha), alpha);
+}`;
+  var GameAntialiasing = class {
+    copies = /* @__PURE__ */ new Map();
+    quad = new FullscreenQuad();
+    material = this.quad.material(FXAA_SHARPEN_FRAGMENT, { tColor: { value: null }, uPixelSize: { value: new THREE.Vector2() } });
+    getCopy(renderer) {
+      let size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      let copy = this.copies.get(renderer);
+      if (copy && copy.image.width == size.x && copy.image.height == size.y) return copy;
+      copy?.dispose();
+      copy = new THREE.DataTexture(new Uint8Array(size.x * size.y * 4), size.x, size.y, THREE.RGBAFormat);
+      copy.minFilter = THREE.LinearFilter;
+      copy.magFilter = THREE.LinearFilter;
+      this.copies.set(renderer, copy);
+      return copy;
+    }
+    /** Anti-aliases and sharpens what the renderer last drew to its canvas */
+    render(renderer) {
+      let copy = this.getCopy(renderer);
+      withRendererState(renderer, (canvas_target) => {
+        renderer.setRenderTarget(canvas_target);
+        renderer.copyFramebufferToTexture(new THREE.Vector2(0, 0), copy);
+        this.material.uniforms.tColor.value = copy;
+        this.material.uniforms.uPixelSize.value.set(1 / copy.image.width, 1 / copy.image.height);
+        this.quad.draw(renderer, this.material, canvas_target);
+      });
+    }
+    dispose() {
+      this.copies.forEach((copy) => copy.dispose());
+      this.copies.clear();
+      this.quad.dispose();
+    }
+  };
+
+  // src/ingame_rendering/index.ts
+  var ENVIRONMENTS = {
+    world_day: { name: "World, Day", light: 1, world: true },
+    // Sunlight bottoms out at 0.125 (WeatherModule.MinSunLightDarkness), and the night sky adds no ambient light
+    world_night: { name: "World, Night", light: 0.125, world: true },
+    ui_preview: { name: "Inventory and Character Preview", light: 1, world: false }
+  };
+  function setupInGameRendering() {
+    const static_light = { value: new THREE.Vector3(1, 1, 1) };
+    const pass = { value: PASS_COLOR };
+    const variants = /* @__PURE__ */ new WeakMap();
+    const all_variants = /* @__PURE__ */ new Set();
+    const gbuffer = new GameGBuffer(pass);
+    const ssao = new GameSSAO();
+    const antialiasing = new GameAntialiasing();
+    const bloom = new GameBloom();
+    let environment = ENVIRONMENTS.world_day;
+    function prepareShader(shader) {
+      let renderer = Preview.selected?.renderer;
+      if (settings.antialiasing_bleed_fix.value == false || renderer?.capabilities.isWebGL2 != true) {
+        shader = shader.replace(/centroid /g, "");
+      }
+      return shader;
+    }
+    function getVariant(original, mode, side) {
+      let map = variants.get(original);
+      if (!map) {
+        map = /* @__PURE__ */ new Map();
+        variants.set(original, map);
+      }
+      let key = mode + "_" + side;
+      let material = map.get(key);
+      if (!material) {
+        material = new THREE.ShaderMaterial({
+          uniforms: {
+            // Same uniform object as the texture's material, so image swaps and flipbooks carry over
+            map: original.uniforms.map,
+            uStaticLight: static_light,
+            uPass: pass
+          },
+          defines: { SHADING_MODE: SHADING_MODE_IDS[mode] ?? 0 },
+          vertexShader: prepareShader(VERTEX_SHADER),
+          fragmentShader: prepareShader(FRAGMENT_SHADER),
+          side,
+          transparent: true,
+          clipping: true,
+          // Two outputs, for the geometry pass of the post effects
+          glslVersion: THREE.GLSL3
+        });
+        material.extensions.derivatives = true;
+        material.name = original.name;
+        map.set(key, material);
+        all_variants.add(material);
+      }
+      material.blending = original.blending;
+      return material;
+    }
+    function isActive() {
+      return in_game_toggle.value && isHytaleFormat() && Project?.view_mode == "textured";
+    }
+    function updateFaces() {
+      if (Project && isHytaleFormat()) Canvas.updateAllFaces();
+    }
+    let options = { enabled: false, environment: "world_day", ambient_occlusion: true, bloom: true, antialiasing: true };
+    function applyOptions(result) {
+      options = { ...options, ...result };
+      environment = ENVIRONMENTS[options.environment] ?? ENVIRONMENTS.world_day;
+      static_light.value.setScalar(environment.light);
+    }
+    const isWorld = (form) => ENVIRONMENTS[form.environment ?? ""]?.world == true;
+    let in_game_toggle = new Toggle("hytale_in_game_rendering", {
+      name: "In-Game Rendering",
+      description: "Render the textured view like the game does: model shading, and in the world its ambient occlusion and the glow of fullbright parts",
+      icon: "sports_esports",
+      category: "view",
+      condition: { formats: FORMAT_IDS },
+      default: false,
+      tool_config: new ToolConfig("hytale_in_game_rendering", {
+        title: "In-Game Rendering",
+        width: 320,
+        form: {
+          enabled: { type: "checkbox", label: "menu.mirror_painting.enabled", value: false, style: "toggle_switch" },
+          environment: {
+            type: "select",
+            label: "Environment",
+            value: "world_day",
+            description: "Where to see the model: outdoors in the world by day or night, or in the inventory and character preview, which has no post effects",
+            options: Object.fromEntries(Object.entries(ENVIRONMENTS).map(([id, option]) => [id, option.name]))
+          },
+          ambient_occlusion: {
+            type: "checkbox",
+            label: "Ambient Occlusion",
+            value: true,
+            style: "toggle_switch",
+            condition: isWorld,
+            description: "Darkening in creases and where the model meets the ground"
+          },
+          bloom: {
+            type: "checkbox",
+            label: "Glow",
+            value: true,
+            style: "toggle_switch",
+            condition: isWorld,
+            description: "The bloom around fullbright parts and bright colours"
+          },
+          antialiasing: {
+            type: "checkbox",
+            label: "Anti-Aliasing",
+            value: true,
+            style: "toggle_switch",
+            condition: isWorld,
+            description: "The game's FXAA and sharpening"
+          }
+        },
+        onFormChange(result) {
+          applyOptions(result);
+          if (in_game_toggle.value != options.enabled) in_game_toggle.trigger();
+        }
+      }),
+      onChange(value) {
+        if (this.tool_config) this.tool_config.options.enabled = value;
+        if (value && Project && Project.view_mode != "textured") {
+          BarItems.view_mode.change("textured");
+        }
+        updateFaces();
+      }
+    });
+    track(in_game_toggle);
+    if (in_game_toggle.tool_config) applyOptions(in_game_toggle.tool_config.options);
+    MenuBar.menus.view.addAction(in_game_toggle, "#viewport");
+    let view_mode_listener = Blockbench.on("change_view_mode", ({ view_mode }) => {
+      if (in_game_toggle.value && view_mode != "textured") in_game_toggle.trigger();
+    });
+    track(view_mode_listener);
+    const BUTTON_CLASS = "hytale_in_game_button";
+    let style = Blockbench.addCSS(`
+		.preview .preview_menu .tool.${BUTTON_CLASS} { width: 48px; }
+		.preview .preview_menu .tool.${BUTTON_CLASS}.hytale_hidden { display: none !important; }
+	`);
+    track(style);
+    let previews_with_button = /* @__PURE__ */ new WeakSet();
+    let buttons_hidden = false;
+    function addButton(preview) {
+      let view_mode_button = preview.node.querySelector(".preview_menu .preview_view_mode_menu");
+      if (!view_mode_button) return;
+      previews_with_button.add(preview);
+      let node = in_game_toggle.getNode(false);
+      node.classList.add(BUTTON_CLASS, "one_is_enough");
+      node.classList.toggle("hytale_hidden", buttons_hidden);
+      if (Preview.split_screen.enabled && preview != Preview.split_screen.previews[0]) node.style.display = "none";
+      let arrow = node.querySelector(".action_more_options");
+      if (arrow) arrow.onclick = (event) => {
+        event.stopPropagation();
+        let config = in_game_toggle.tool_config;
+        if (!config) return;
+        config.show(node);
+        config.object.style.left = "auto";
+        config.object.style.right = window.innerWidth - preview.node.getBoundingClientRect().right + "px";
+      };
+      view_mode_button.after(node);
+    }
+    function updateButtons() {
+      for (let preview of Preview.all) {
+        if (!previews_with_button.has(preview)) addButton(preview);
+      }
+      let hidden = !isHytaleFormat();
+      if (hidden == buttons_hidden) return;
+      buttons_hidden = hidden;
+      document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((node) => node.classList.toggle("hytale_hidden", hidden));
+    }
+    updateButtons();
+    track(
+      Blockbench.on("select_project", updateButtons),
+      Blockbench.on("unselect_project", updateButtons)
+    );
+    track({
+      delete() {
+        document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((node) => node.remove());
+        in_game_toggle.tool_config?.delete();
+      }
+    });
+    function swapMaterials({ element }) {
+      if (!(element instanceof Cube)) return;
+      let cube = element;
+      let mesh = cube.mesh;
+      if (!isActive()) {
+        mesh.layers.disable(IN_GAME_LAYER);
+        return;
+      }
+      let mirrored = cube.stretch.filter((value) => value < 0).length % 2 == 1;
+      let side = cube.double_sided ? THREE.DoubleSide : mirrored ? THREE.BackSide : THREE.FrontSide;
+      let swap = (material) => {
+        if (!(material instanceof THREE.ShaderMaterial) || !material.uniforms.map) return material;
+        return getVariant(material, cube.shading_mode, side);
+      };
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
+      mesh.layers.enable(IN_GAME_LAYER);
+    }
+    Cube.preview_controller.on("update_faces", swapMaterials);
+    Cube.preview_controller.on("update_geometry", swapMaterials);
+    let post_listener = Blockbench.on("render_frame", () => {
+      updateButtons();
+      if (!isActive() || !environment.world) return;
+      let unit_scale = 1 / (Format.block_size ?? 64);
+      for (let preview of Preview.all) {
+        if (!preview.canvas.isConnected) continue;
+        let buffer = options.ambient_occlusion || options.bloom ? gbuffer.render(preview.renderer, Canvas.scene, preview.camera) : null;
+        let ao = buffer && options.ambient_occlusion ? ssao.render(preview.renderer, preview.camera, buffer, unit_scale) : ssao.no_occlusion;
+        if (options.antialiasing) antialiasing.render(preview.renderer);
+        if (buffer && options.bloom) bloom.render(preview.renderer, buffer, ao);
+      }
+    });
+    track(post_listener);
+    track({
+      delete() {
+        Cube.preview_controller.removeListener("update_faces", swapMaterials);
+        Cube.preview_controller.removeListener("update_geometry", swapMaterials);
+        let was_active = in_game_toggle.value;
+        in_game_toggle.value = false;
+        if (was_active) updateFaces();
+        all_variants.forEach((material) => material.dispose());
+        all_variants.clear();
+        gbuffer.dispose();
+        ssao.dispose();
+        antialiasing.dispose();
+        bloom.dispose();
+      }
+    });
+  }
+
   // src/plugin.ts
   BBPlugin.register("hytale_plugin", {
     title: "Hytale Models",
@@ -5868,6 +7030,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupUITweaks();
       setupPivotSnap();
       setupEraserLockAlpha();
+      setupInGameRendering();
       let panel_setup_listener;
       function showCollectionPanel() {
         const local_storage_key = "hytale_plugin:collection_panel_setup";

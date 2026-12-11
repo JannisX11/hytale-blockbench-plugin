@@ -81,7 +81,8 @@ export function setupElements() {
 					fullbright: 'Always Lit',
 					reflective: 'Reflective'
 				}},
-				onChange() {
+				onChange(value: string, elements: OutlinerElement[]) {
+					Canvas.updateView({elements, element_aspects: {faces: true}});
 				}
 			}
 		}
@@ -93,7 +94,7 @@ export function setupElements() {
 			element_panel: {
 				input: {label: 'Double Sided', type: 'checkbox'},
 				onChange() {
-					Canvas.updateView({elements: Cube.all, element_aspects: {transform: true}})
+					Canvas.updateView({elements: Cube.all, element_aspects: {transform: true, faces: true}})
 				}
 			}
 		}

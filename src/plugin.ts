@@ -40,6 +40,7 @@ import { setupMirrorModeling } from "./mirror_modeling";
 import { setupUVLinkVariants } from "./uv_link_variants";
 import { setupUVDragView } from "./uv_drag_view";
 import { setupModelInfo } from "./model_info";
+import { setupInGameRendering } from "./ingame_rendering";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -98,6 +99,7 @@ BBPlugin.register('hytale_plugin', {
         setupMirrorModeling();
         setupUVLinkVariants();
         setupUVDragView();
+        setupInGameRendering();
 
         // Collections panel setting
         let panel_setup_listener: Deletable;

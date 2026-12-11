@@ -38,6 +38,25 @@ export function setupElementPicking() {
 	brush_toolbar.add(cube_mode_toggle, brush_toolbar.children.indexOf(BarItems.selection_tool_operation_mode) + 1);
 	track({ delete() { brush_toolbar.remove(cube_mode_toggle); } });
 
+	// Clear the pixel selection from anywhere in Paint mode; Blockbench's Escape only does it over the UV editor
+	const deselect = new Action('hytale_paint_deselect', {
+		name: 'Deselect',
+		description: 'Clear the texture selection, so painting is no longer limited to it',
+		icon: 'border_clear',
+		category: 'paint',
+		keybind: new Keybind({key: 'd', ctrl: true, shift: true}),
+		condition: {formats: FORMAT_IDS, modes: ['paint']},
+		click() {
+			const texture: Texture | null = UVEditor.texture;
+			if (!texture || texture.selection.override === false) return;
+			Undo.initSelection({texture_selection: true});
+			texture.selection.setOverride(false);
+			UVEditor.updateSelectionOutline();
+			Undo.finishSelection('Deselect');
+		}
+	});
+	track(deselect);
+
 	// Tooltip shows the hold key, like Blockbench does for the Color Picker's Alt
 	cube_mode_toggle.updateKeybindingLabel = function () {
 		const text = modifier.keybind.toString();

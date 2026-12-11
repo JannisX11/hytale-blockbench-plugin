@@ -5923,6 +5923,23 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     track({ delete() {
       brush_toolbar.remove(cube_mode_toggle);
     } });
+    const deselect = new Action("hytale_paint_deselect", {
+      name: "Deselect",
+      description: "Clear the texture selection, so painting is no longer limited to it",
+      icon: "border_clear",
+      category: "paint",
+      keybind: new Keybind({ key: "d", ctrl: true, shift: true }),
+      condition: { formats: FORMAT_IDS, modes: ["paint"] },
+      click() {
+        const texture = UVEditor.texture;
+        if (!texture || texture.selection.override === false) return;
+        Undo.initSelection({ texture_selection: true });
+        texture.selection.setOverride(false);
+        UVEditor.updateSelectionOutline();
+        Undo.finishSelection("Deselect");
+      }
+    });
+    track(deselect);
     cube_mode_toggle.updateKeybindingLabel = function() {
       const text = modifier.keybind.toString();
       [this.menu_node, ...this.nodes].forEach((node) => {

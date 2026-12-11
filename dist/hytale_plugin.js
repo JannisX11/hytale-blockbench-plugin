@@ -5823,6 +5823,187 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     });
   }
 
+  // src/element_mask/state.ts
+  var cached = null;
+  function getFacePixelRect(face, texture) {
+    if (face.texture === null || face.getTexture() !== texture) return null;
+    const [u1, v1, u2, v2] = face.uv;
+    if (u1 == u2 || v1 == v2) return null;
+    const factor_x = texture.width / texture.getUVWidth();
+    const factor_y = texture.display_height / texture.getUVHeight();
+    return [
+      Math.max(0, Math.floor(Math.min(u1, u2) * factor_x)),
+      Math.max(0, Math.floor(Math.min(v1, v2) * factor_y)),
+      Math.min(texture.selection.width, Math.ceil(Math.max(u1, u2) * factor_x)),
+      Math.min(texture.selection.height, Math.ceil(Math.max(v1, v2) * factor_y))
+    ];
+  }
+  function hasSelectedPixels(cube, texture) {
+    const selection = texture.selection;
+    return Object.values(cube.faces).some((face) => {
+      const rect = getFacePixelRect(face, texture);
+      if (!rect) return false;
+      for (let y = rect[1]; y < rect[3]; y++) {
+        for (let x = rect[0]; x < rect[2]; x++) {
+          if (selection.getDirect(x, y)) return true;
+        }
+      }
+      return false;
+    });
+  }
+  function getActiveMaskElements() {
+    if (!Modes.paint || !isHytaleFormat()) return null;
+    const texture = UVEditor.texture;
+    if (!texture || !texture.selection.is_custom) return null;
+    if (!cached || cached.texture !== texture || cached.cube_count !== Cube.all.length) {
+      cached = { texture, cube_count: Cube.all.length, cubes: Cube.all.filter((cube) => hasSelectedPixels(cube, texture)) };
+    }
+    return cached.cubes.length ? cached.cubes : null;
+  }
+  var selection_version = 0;
+  var synced_cubes = [];
+  function selectMaskedCubes() {
+    if (!Modes.paint || !isHytaleFormat()) return;
+    const cubes = getActiveMaskElements() ?? [];
+    if (cubes.length == synced_cubes.length && cubes.every((cube) => synced_cubes.includes(cube))) return;
+    synced_cubes = cubes;
+    unselectAllElements();
+    cubes.forEach((cube) => cube.markAsSelected());
+    updateSelection();
+  }
+  function setupMaskState() {
+    const invalidate = () => {
+      cached = null;
+      selection_version++;
+    };
+    const original_update = UVEditor.updateSelectionOutline;
+    UVEditor.updateSelectionOutline = function(...args) {
+      invalidate();
+      selectMaskedCubes();
+      return original_update.apply(this, args);
+    };
+    track(
+      Blockbench.on("select_mode", invalidate),
+      Blockbench.on("select_project", invalidate),
+      {
+        delete() {
+          UVEditor.updateSelectionOutline = original_update;
+          cached = null;
+          synced_cubes = [];
+        }
+      }
+    );
+  }
+
+  // src/element_mask/picking.ts
+  function setupElementPicking() {
+    const tool = BarItems.selection_tool;
+    const texture_click_tool = tool;
+    const modifier = new KeybindItem("hytale_select_cubes_modifier", {
+      name: "Select Elements on Texture (Hold)",
+      description: "Hold with the Selection Tool and click the texture to select the elements using that pixel, and their whole texture area",
+      keybind: new Keybind({ key: 18 }),
+      category: "paint"
+    });
+    track(modifier);
+    function isModifierHeld(event) {
+      const kb = modifier.keybind;
+      if (kb.key === 18 || kb.alt) return event.altKey || !!Pressing.overrides.alt;
+      if (kb.key === 17 || kb.ctrl) return event.ctrlKey || !!Pressing.overrides.ctrl;
+      if (kb.key === 16 || kb.shift) return event.shiftKey || !!Pressing.overrides.shift;
+      if (kb.key === 91 || kb.meta) return event.metaKey;
+      return false;
+    }
+    function getCubesAtPixel(texture, x, y) {
+      return Cube.all.filter((cube) => cube.visibility && Object.values(cube.faces).some((face) => {
+        const rect = getFacePixelRect(face, texture);
+        return rect && x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3];
+      }));
+    }
+    function getOperation(event) {
+      const variation = event && tool.keybind.additionalModifierTriggered(event);
+      return variation || BarItems.selection_tool_operation_mode.value;
+    }
+    function applyCubes(picked, texture, op) {
+      const selection = texture.selection;
+      if (op == "create") selection.setOverride(false);
+      if (selection.override === false) selection.setOverride(null);
+      const value = op == "subtract" ? 0 : op == "intersect" ? 2 : 1;
+      for (const cube of picked) {
+        for (const face of Object.values(cube.faces)) {
+          const rect = getFacePixelRect(face, texture);
+          if (!rect) continue;
+          for (let x = rect[0]; x < rect[2]; x++) {
+            for (let y = rect[1]; y < rect[3]; y++) {
+              if (op == "intersect" && !selection.get(x, y)) continue;
+              selection.set(x, y, value);
+            }
+          }
+        }
+      }
+      if (op == "intersect") {
+        selection.forEachPixel((_x, _y, value2, i) => {
+          selection.array[i] = value2 == 2 ? 1 : 0;
+        });
+      }
+      if (!selection.hasSelection()) selection.clear();
+    }
+    function selectCubes(picked, texture, event) {
+      if (!texture.selected) texture.select();
+      Undo.initSelection({ texture_selection: true });
+      applyCubes(picked, texture, getOperation(event));
+      UVEditor.updateSelectionOutline();
+      Undo.finishSelection("Select cube texture area");
+    }
+    const original_canvas_click = tool.onCanvasClick;
+    tool.onCanvasClick = function(data) {
+      if (!isHytaleFormat()) return original_canvas_click?.call(this, data);
+      const cube = data?.element instanceof Cube ? data.element : null;
+      const event = data?.event;
+      if (!cube) return original_canvas_click?.call(this, data);
+      const texture = cube.faces[data.face]?.getTexture() ?? UVEditor.texture;
+      if (texture) selectCubes([cube], texture, event instanceof MouseEvent ? event : void 0);
+    };
+    const original_texture_click = texture_click_tool.onTextureEditorClick;
+    texture_click_tool.onTextureEditorClick = function(texture, x, y, event) {
+      if (!texture || !isHytaleFormat() || !isModifierHeld(event)) {
+        return original_texture_click?.call(this, texture, x, y, event);
+      }
+      const cubes = getCubesAtPixel(texture, Math.floor(x), Math.floor(y));
+      if (cubes.length) selectCubes(cubes, texture, event);
+      return false;
+    };
+    function onOutlinerClick(event) {
+      if (!Modes.paint || !isHytaleFormat() || Toolbox.selected.id != "selection_tool") return;
+      const texture = UVEditor.texture;
+      const row = event.target instanceof HTMLElement && event.target.closest(".outliner_node");
+      const node = row ? OutlinerNode.uuids[row.id] : null;
+      if (!texture || !node) return;
+      const cubes = [];
+      if (node instanceof Cube) cubes.push(node);
+      if (node instanceof Group) node.forEachChild((child) => {
+        if (child instanceof Cube) cubes.push(child);
+      }, Cube);
+      const visible = cubes.filter((cube) => cube.visibility);
+      if (visible.length) selectCubes(visible, texture, event);
+    }
+    const outliner_node = Panels.outliner.node;
+    outliner_node.addEventListener("click", onOutlinerClick);
+    track({
+      delete() {
+        outliner_node.removeEventListener("click", onOutlinerClick);
+        tool.onCanvasClick = original_canvas_click;
+        texture_click_tool.onTextureEditorClick = original_texture_click;
+      }
+    });
+  }
+
+  // src/element_mask/index.ts
+  function setupElementMask() {
+    setupMaskState();
+    setupElementPicking();
+  }
+
   // src/plugin.ts
   BBPlugin.register("hytale_plugin", {
     title: "Hytale Models",
@@ -5868,6 +6049,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupUITweaks();
       setupPivotSnap();
       setupEraserLockAlpha();
+      setupElementMask();
       let panel_setup_listener;
       function showCollectionPanel() {
         const local_storage_key = "hytale_plugin:collection_panel_setup";

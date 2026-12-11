@@ -2137,34 +2137,173 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
     } });
   }
 
-  // src/validation.ts
+  // src/model_info.ts
   var MAX_NODE_COUNT = 255;
-  function getNodeCount() {
-    let node_count = 0;
-    for (let group of Group.all) {
-      if (group.export == false) return;
-      if (Collection.all.find((c) => c.contains(group))) continue;
-      node_count++;
-      let main_shape = getMainShape(group);
-      for (let cube of group.children) {
-        if (cube instanceof Cube == false || cube.export == false) continue;
-        if (cube == main_shape) continue;
-        node_count++;
+  function getModelNodes() {
+    let nodes = [];
+    function visit(element) {
+      if (!(element instanceof Group || element instanceof Cube)) return;
+      if (!element.export) return;
+      let collection = Collection.all.find((c) => c.contains(element));
+      if (collection && collection.export_codec == "blockymodel") return;
+      if (element instanceof Cube) {
+        nodes.push({ shape: element });
+        return;
+      }
+      let node = { group: element };
+      nodes.push(node);
+      for (let child of element.children) {
+        if (!child.export) continue;
+        if (!node.shape && qualifiesAsMainShape(child)) {
+          node.shape = child;
+        } else {
+          visit(child);
+        }
       }
     }
-    Outliner.root.forEach((node) => {
-      if (node instanceof Cube && node.export) {
-        node_count++;
+    for (let node of Outliner.root) visit(node);
+    return nodes;
+  }
+  function getShapeTriangles(cube) {
+    let face_count = cubeIsQuad(cube) ? 1 : Object.values(cube.faces).filter((face) => face.texture != null).length;
+    return face_count * 2 * (cube.double_sided ? 2 : 1);
+  }
+  function getStats(nodes) {
+    let stats = { nodes: nodes.length, bones: 0, triangles: 0 };
+    for (let node of nodes) {
+      if (node.group) stats.bones++;
+      if (node.shape) stats.triangles += getShapeTriangles(node.shape);
+    }
+    return stats;
+  }
+  function isInSelection(node) {
+    let current = node;
+    while (current instanceof OutlinerNode) {
+      if (current.selected) return true;
+      current = current.parent;
+    }
+    return false;
+  }
+  function setupModelInfo() {
+    const memory_key = "hytale_model_info";
+    StateMemory.init(memory_key, "boolean", false);
+    let style = Blockbench.addCSS(`
+		.preview > .hytale_model_info {
+			position: absolute;
+			top: 6px;
+			left: 8px;
+			display: grid;
+			grid-template-columns: auto auto;
+			column-gap: 12px;
+			pointer-events: none;
+			font-size: 0.9em;
+			line-height: 1.4;
+		}
+		.hytale_model_info > .hytale_model_info_heading {
+			grid-column: span 2;
+			color: var(--color-subtle_text);
+			text-transform: uppercase;
+		}
+		.hytale_model_info > .hytale_model_info_heading:not(:first-child) {
+			margin-top: 6px;
+		}
+		.hytale_model_info > .hytale_model_info_value {
+			text-align: right;
+		}
+		.hytale_model_info > .hytale_model_info_value.over_limit {
+			color: var(--color-error);
+		}
+	`);
+    track(style);
+    let overlays = /* @__PURE__ */ new Map();
+    function getOverlay(preview) {
+      let overlay = overlays.get(preview);
+      if (!overlay) {
+        overlay = Interface.createElement("div", { class: "hytale_model_info" });
+        preview.node.append(overlay);
+        overlays.set(preview, overlay);
+      }
+      return overlay;
+    }
+    function hideOverlays() {
+      for (let overlay of overlays.values()) overlay.style.display = "none";
+    }
+    function updateOverlays() {
+      if (!StateMemory.get(memory_key) || !isHytaleFormat() || !Modes.edit) {
+        hideOverlays();
+        return;
+      }
+      let nodes = getModelNodes();
+      let content = [];
+      function addSection(heading, stats, node_limit) {
+        content.push(Interface.createElement("div", { class: "hytale_model_info_heading" }, heading));
+        let nodes_text = stringifyLargeInt(stats.nodes) + (node_limit ? " / " + node_limit : "");
+        let rows = [
+          ["Nodes", nodes_text, node_limit != void 0 && stats.nodes > node_limit],
+          ["Bones", stringifyLargeInt(stats.bones)],
+          ["Triangles", stringifyLargeInt(stats.triangles)]
+        ];
+        for (let [label, value, over_limit] of rows) {
+          content.push(
+            Interface.createElement("div", {}, label),
+            Interface.createElement("div", { class: "hytale_model_info_value" + (over_limit ? " over_limit" : "") }, value)
+          );
+        }
+      }
+      addSection("Total", getStats(nodes), MAX_NODE_COUNT);
+      if (Outliner.selected.length || Group.first_selected) {
+        addSection("Selected", getStats(nodes.filter((node) => {
+          return node.group && isInSelection(node.group) || node.shape && isInSelection(node.shape);
+        })));
+      }
+      for (let preview of Preview.all) {
+        if (preview.offscreen) continue;
+        let overlay = getOverlay(preview);
+        overlay.replaceChildren(...content.map((node) => node.cloneNode(true)));
+        overlay.style.display = "";
+      }
+    }
+    const dialog = ViewOptionsDialog;
+    dialog.form_config[memory_key] = {
+      label: "Model Info",
+      description: "Show node, bone and triangle counts of the model and the selection in the viewport",
+      type: "checkbox",
+      style: "toggle_switch",
+      value: StateMemory.get(memory_key),
+      condition: () => isHytaleFormat() && Modes.edit
+    };
+    const original_form_change = dialog.onFormChange;
+    dialog.onFormChange = function(result) {
+      original_form_change.call(this, result);
+      let enabled = result[memory_key];
+      if (typeof enabled != "boolean") return;
+      if (enabled != StateMemory.get(memory_key)) {
+        StateMemory.set(memory_key, enabled);
+        updateOverlays();
+      }
+    };
+    if (dialog.object) dialog.build();
+    let listeners = ["update_selection", "finished_edit", "select_mode", "select_project"].map((event) => Blockbench.on(event, updateOverlays));
+    let unselect_listener = Blockbench.on("unselect_project", hideOverlays);
+    track(...listeners, unselect_listener, {
+      delete() {
+        delete dialog.form_config[memory_key];
+        dialog.onFormChange = original_form_change;
+        if (dialog.object) dialog.build();
+        for (let overlay of overlays.values()) overlay.remove();
+        overlays.clear();
       }
     });
-    return node_count;
+    updateOverlays();
   }
+
+  // src/validation.ts
   function setupChecks() {
     let check = new ValidatorCheck("hytale_node_count", {
       update_triggers: ["update_selection"],
       condition: { formats: FORMAT_IDS },
       run() {
-        let node_count = getNodeCount();
+        let node_count = getModelNodes().length;
         if (node_count > MAX_NODE_COUNT) {
           this.fail({
             message: `The model contains ${node_count} nodes, which exceeds the maximum of ${MAX_NODE_COUNT} that Hytale will display.`
@@ -2201,7 +2340,7 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
     track(uv_check);
     let listener = Blockbench.on("display_model_stats", ({ stats }) => {
       if (!FORMAT_IDS.includes(Format.id)) return;
-      let node_count = getNodeCount();
+      let node_count = getModelNodes().length;
       stats.splice(0, 0, { label: "Nodes", value: node_count + " / " + MAX_NODE_COUNT });
     });
     track(listener);
@@ -5855,6 +5994,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
       setupFirstPerson();
       setupOutlinerFilter();
       setupChecks();
+      setupModelInfo();
       setupPhotoshopTools();
       setupUVCycling();
       setupTextureHandling();

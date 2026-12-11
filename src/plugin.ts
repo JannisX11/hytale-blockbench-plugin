@@ -39,6 +39,7 @@ import { setupBrushConstrain } from "./brush_constrain";
 import { setupMirrorModeling } from "./mirror_modeling";
 import { setupUVLinkVariants } from "./uv_link_variants";
 import { setupUVDragView } from "./uv_drag_view";
+import { setupModelInfo } from "./model_info";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -74,6 +75,7 @@ BBPlugin.register('hytale_plugin', {
         setupFirstPerson();
         setupOutlinerFilter();
         setupChecks();
+        setupModelInfo();
         setupPhotoshopTools();
         setupTexturePaste();
         setupUVCycling();

@@ -28,6 +28,7 @@ import { setupPivotSnap } from "./pivot_snap";
 import { setupEraserLockAlpha } from "./eraser_lock_alpha";
 import { setupUITweaks } from "./ui_tweaks";
 import { setupFirstPerson } from "./first_person";
+import { setupModelInfo } from "./model_info";
 
 BBPlugin.register('hytale_plugin', {
     title: 'Hytale Models',
@@ -61,6 +62,7 @@ BBPlugin.register('hytale_plugin', {
         setupFirstPerson();
         setupOutlinerFilter();
         setupChecks();
+        setupModelInfo();
         setupPhotoshopTools();
         setupUVCycling();
         setupTextureHandling();

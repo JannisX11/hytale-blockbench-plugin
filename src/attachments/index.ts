@@ -1,6 +1,7 @@
 //! Copyright (C) 2025 Hypixel Studios Canada inc.
 //! Licensed under the GNU General Public License, see LICENSE.MD
 
+import { CustomMenuItem } from "blockbench-types/generated/interface/menu";
 import { track } from "../cleanup";
 import { isHytaleFormat } from "../formats";
 import { setupAttachmentTextures } from "./texture";
@@ -39,7 +40,9 @@ function setupCollectionDoubleClick() {
 		let collection = Collection.all.find(c => c.uuid === uuid);
 		if (!collection?.export_path) return;
 
-		let openEntry = Collection.menu.structure.find((entry: any) => entry?.id === 'open');
+		let structure = Collection.menu.structure;
+		if (!Array.isArray(structure)) return;
+		let openEntry = structure.find((entry): entry is CustomMenuItem => typeof entry == 'object' && 'id' in entry && entry.id === 'open');
 		if (openEntry && Condition(openEntry.condition, collection)) {
 			e.stopPropagation();
 			openEntry.click(collection);
@@ -79,7 +82,17 @@ function setupOutlinerStyles() {
 			}
 		}
 	});
-	track(outlinerHook, style);
+	// Cube sizes aren't reactive, so redraw cube rows after edits to update the quad icon
+	function refreshCubeRows() {
+		if (!isHytaleFormat()) return;
+		function visit(component: Vue) {
+			if (component.$props?.node instanceof Cube) component.$forceUpdate();
+			component.$children.forEach(visit);
+		}
+		visit(Panels.outliner.inside_vue);
+	}
+	let refresh_listeners = (['finished_edit', 'undo', 'redo'] as const).map(event => Blockbench.on(event, refreshCubeRows));
+	track(outlinerHook, style, ...refresh_listeners);
 }
 
 export function setupAttachments() {

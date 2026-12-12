@@ -3895,7 +3895,9 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
       let uuid = target.getAttribute("uuid");
       let collection = Collection.all.find((c) => c.uuid === uuid);
       if (!collection?.export_path) return;
-      let openEntry = Collection.menu.structure.find((entry) => entry?.id === "open");
+      let structure = Collection.menu.structure;
+      if (!Array.isArray(structure)) return;
+      let openEntry = structure.find((entry) => typeof entry == "object" && "id" in entry && entry.id === "open");
       if (openEntry && Condition(openEntry.condition, collection)) {
         e.stopPropagation();
         openEntry.click(collection);
@@ -3933,7 +3935,16 @@ ${unsaved.map((c) => `\u2022 ${c.name}`).join("\n")}`;
         }
       }
     });
-    track(outlinerHook, style);
+    function refreshCubeRows() {
+      if (!isHytaleFormat()) return;
+      function visit(component) {
+        if (component.$props?.node instanceof Cube) component.$forceUpdate();
+        component.$children.forEach(visit);
+      }
+      visit(Panels.outliner.inside_vue);
+    }
+    let refresh_listeners = ["finished_edit", "undo", "redo"].map((event) => Blockbench.on(event, refreshCubeRows));
+    track(outlinerHook, style, ...refresh_listeners);
   }
   function setupAttachments() {
     setupAttachmentTextures();
@@ -4503,6 +4514,172 @@ For Hytale, the first cube inside a group qualifies as directly connected if it 
         }
       }
     });
+  }
+
+  // src/quad_conversion.ts
+  var FACE_AXIS = {
+    east: 0,
+    west: 0,
+    up: 1,
+    down: 1,
+    south: 2,
+    north: 2
+  };
+  var AXIS_FACES = [["east", "west"], ["up", "down"], ["south", "north"]];
+  var FACE_UV_AXES = {
+    north: { u: 0, v: 1 },
+    south: { u: 0, v: 1 },
+    west: { u: 2, v: 1 },
+    east: { u: 2, v: 1 },
+    up: { u: 0, v: 2 },
+    down: { u: 0, v: 2 }
+  };
+  var DEFAULT_DEPTH = 1;
+  function isFaceEnabled(cube, fkey) {
+    return cube.faces[fkey].texture !== null;
+  }
+  function pickQuadFace(cube) {
+    let size = cube.size().map(Math.abs);
+    let axis = 2;
+    for (let a of [1, 0]) {
+      if (size[a] < size[axis]) axis = a;
+    }
+    let [pos, neg] = AXIS_FACES[axis];
+    if (!isFaceEnabled(cube, pos) && isFaceEnabled(cube, neg)) return neg;
+    return pos;
+  }
+  function layoutFacesAroundFront(cube, front_key, new_faces) {
+    let front = cube.faces[front_key];
+    let u = Math.min(front.uv[0], front.uv[2]);
+    let v = Math.min(front.uv[1], front.uv[3]);
+    let width = Math.abs(front.uv[2] - front.uv[0]);
+    let height = Math.abs(front.uv[3] - front.uv[1]);
+    let front_axes = FACE_UV_AXES[front_key];
+    let front_u = front.rotation == 90 || front.rotation == 270 ? front_axes.v : front_axes.u;
+    let normal_axis = FACE_AXIS[front_key];
+    for (let fkey of new_faces) {
+      let axis = FACE_AXIS[fkey];
+      let start;
+      let depth_uv_axis = null;
+      if (axis == normal_axis) {
+        start = [u, v];
+      } else if (axis == front_u) {
+        start = [u + width, v];
+        depth_uv_axis = "u";
+      } else {
+        start = [u, v + height];
+        depth_uv_axis = "v";
+      }
+      let rotation = !depth_uv_axis || FACE_UV_AXES[fkey][depth_uv_axis] == normal_axis ? 0 : 90;
+      cube.faces[fkey].extend({ uv: [...start, ...start], rotation });
+    }
+  }
+  function convertCubeToQuad(cube, fkey) {
+    let axis = FACE_AXIS[fkey];
+    let plane = (cube.from[axis] + cube.to[axis]) / 2;
+    cube.from[axis] = plane;
+    cube.to[axis] = plane;
+    let kept = cube.faces[fkey];
+    if (kept.texture === null) {
+      let source = Object.values(cube.faces).find((face) => face.texture !== null);
+      kept.texture = source ? source.texture : false;
+    }
+    for (let key in cube.faces) {
+      if (key != fkey) cube.faces[key].texture = null;
+    }
+    cube.mapAutoUV();
+    UVEditor.getSelectedFaces(cube, true).replace([fkey]);
+  }
+  function convertQuadToCube(cube, depth) {
+    let size = cube.size();
+    let axis = [2, 1, 0].find((a) => size[a] == 0);
+    let front_key = AXIS_FACES[axis].find((fkey) => isFaceEnabled(cube, fkey)) ?? Object.keys(cube.faces).find((fkey) => isFaceEnabled(cube, fkey));
+    let front = front_key ? cube.faces[front_key] : null;
+    cube.from[axis] -= depth / 2;
+    cube.to[axis] += depth / 2;
+    let new_faces = Object.keys(cube.faces).filter((fkey) => !isFaceEnabled(cube, fkey));
+    let texture = front ? front.texture : false;
+    for (let fkey of new_faces) {
+      cube.faces[fkey].extend({ texture, uv: [0, 0, 0, 0], rotation: 0 });
+    }
+    if (front) layoutFacesAroundFront(cube, front_key, new_faces);
+    cube.mapAutoUV();
+  }
+  function setupQuadConversion() {
+    let convert_to_quad = new Action("hytale_convert_to_quad", {
+      name: "Convert to Quad",
+      description: "Flatten the selected cubes into quads, keeping one face",
+      icon: "highlighter_size_5",
+      category: "edit",
+      condition: { formats: FORMAT_IDS, modes: ["edit"], method: () => Cube.selected.some((cube) => !cubeIsQuad(cube)) },
+      click() {
+        let targets = Cube.selected.filter((cube) => !cubeIsQuad(cube));
+        if (!targets.length) return;
+        function runEdit(amended, normal) {
+          Undo.initEdit({ elements: targets }, amended);
+          for (let cube of targets) {
+            convertCubeToQuad(cube, normal == "auto" ? pickQuadFace(cube) : normal);
+          }
+          Canvas.updateView({ elements: targets, element_aspects: { geometry: true, faces: true, uv: true } });
+          updateSelection();
+          Undo.finishEdit("Convert to quad");
+        }
+        runEdit(false, "auto");
+        Undo.amendEdit({
+          normal: {
+            type: "inline_select",
+            value: "auto",
+            label: "Normal",
+            options: {
+              auto: "Auto",
+              east: "+X",
+              west: "-X",
+              up: "+Y",
+              down: "-Y",
+              south: "+Z",
+              north: "-Z"
+            }
+          }
+        }, (form) => {
+          runEdit(true, form.normal);
+        });
+      }
+    });
+    let convert_to_cube = new Action("hytale_convert_to_cube", {
+      name: "Convert to Cube",
+      description: "Give the selected quads depth and enable all their faces",
+      icon: "fa-cube",
+      category: "edit",
+      condition: { formats: FORMAT_IDS, modes: ["edit"], method: () => Cube.selected.some((cube) => cubeIsQuad(cube)) },
+      click() {
+        let targets = Cube.selected.filter((cube) => cubeIsQuad(cube));
+        if (!targets.length) return;
+        function runEdit(amended, depth) {
+          Undo.initEdit({ elements: targets }, amended);
+          for (let cube of targets) {
+            convertQuadToCube(cube, depth > 0 ? depth : DEFAULT_DEPTH);
+          }
+          Canvas.updateView({ elements: targets, element_aspects: { geometry: true, faces: true, uv: true } });
+          updateSelection();
+          Undo.finishEdit("Convert to cube");
+        }
+        runEdit(false, DEFAULT_DEPTH);
+        Undo.amendEdit({
+          depth: { type: "number", value: DEFAULT_DEPTH, label: "Depth", min: 0.01, step: 1 }
+        }, (form) => {
+          runEdit(true, form.depth);
+        });
+      }
+    });
+    track(convert_to_quad, convert_to_cube);
+    let cube_menu = Cube.prototype.menu;
+    let structure = Array.isArray(cube_menu.structure) ? cube_menu.structure : [];
+    let mesh_index = structure.findIndex((item) => item === "convert_to_mesh" || item instanceof Action && item.id === "convert_to_mesh");
+    let position = mesh_index >= 0 ? mesh_index + 1 : "#settings";
+    cube_menu.addAction(convert_to_cube, position);
+    cube_menu.addAction(convert_to_quad, position);
+    MenuBar.menus.transform.addAction(convert_to_quad);
+    MenuBar.menus.transform.addAction(convert_to_cube);
   }
 
   // src/uv_cycling.ts
@@ -7846,6 +8023,7 @@ body.hytale-uv-outline-only #uv_frame .cube_uv_face:not(.unselected)::before {
     onload() {
       setupFormats();
       setupElements();
+      setupQuadConversion();
       setupPivotControl();
       setupAnimation();
       setupAnimationCodec();

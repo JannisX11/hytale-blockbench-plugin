@@ -2,7 +2,8 @@
 //! Licensed under the GNU General Public License, see LICENSE.MD
 
 import { track } from "./cleanup";
-import { FORMAT_IDS } from "./formats";
+import { FORMAT_IDS, isHytaleFormat } from "./formats";
+import { applyUVGroupRotation, captureUVGroupRotation, getUVGroupFaceKeys, UVGroupRotation } from "./uv_group_rotation";
 
 interface LinkedSession {
     texture: Texture;
@@ -18,10 +19,15 @@ interface LayerSnapshot {
     canvas: HTMLCanvasElement;
 }
 
-let layerRotationState: {
+// With UV link, the turned faces' pixels as layers captured when a rotation starts
+interface LayerRotation {
+    session: LinkedSession;
     snapshots: Map<string, LayerSnapshot>;
-    originalRotations: Map<string, number>;
-} | null = null;
+    keys: Set<string>;
+}
+
+// Rotation slider in use: faces captured on press, turned by how far the slider moved since then
+let sliderRotation: { group: UVGroupRotation | null; start: number; layers: LayerRotation | null } | null = null;
 
 function shouldUseLinkedMode(): boolean {
     return !!(
@@ -102,7 +108,49 @@ function rebuildSessionFromLayers(texture: Texture): LinkedSession {
     return activeSession;
 }
 
+/** Whether a face layer no longer lines up with its face: its UV was edited without UV link, or the face is gone */
+function hasStaleLayers(session: LinkedSession): boolean {
+    let [factorX, factorY] = getPixelFactors(session.texture);
+    let cubes = new Map(Cube.all.map(cube => [cube.uuid, cube]));
+    return [...session.faceLayerMap].some(([key, layer]) => !layerMatchesFace(key, layer));
+
+    function layerMatchesFace(key: string, layer: TextureLayer): boolean {
+        let split = key.lastIndexOf(':');
+        let cube = cubes.get(key.slice(0, split));
+        let fkey = key.slice(split + 1);
+        if (!cube || cube.box_uv !== (fkey === '__box__')) return false;
+
+        let offset: number[], rect: PixelRect;
+        if (cube.box_uv) {
+            offset = cube.uv_offset;
+            rect = getBoxUVPixelRect(cube, factorX, factorY);
+        } else {
+            let face = cube.faces[fkey as CubeFaceDirection];
+            if (!face || face.texture === null || face.getTexture() !== session.texture) return false;
+            let bounds = face.getBoundingRect();
+            offset = [bounds.ax, bounds.ay];
+            rect = getFacePixelRect(face, factorX, factorY);
+        }
+        // Same rounding as syncLayerOffsets; sizes may differ by a pixel where the UV isn't on the pixel grid
+        return layer.offset[0] === Math.round(offset[0] * factorX)
+            && layer.offset[1] === Math.round(offset[1] * factorY)
+            && Math.abs(layer.canvas.width - rect.w) <= 1
+            && Math.abs(layer.canvas.height - rect.h) <= 1;
+    }
+}
+
+/** The texture's linked session; call inside an undo edit that holds the texture */
 function ensureSession(texture: Texture, elements: OutlinerElement[]): LinkedSession {
+    let session = getSession(texture);
+    // Out of step with the faces, its layers would jump back onto them: keep the texture as shown and start over
+    if (hasStaleLayers(session)) {
+        teardownSession();
+        session = getSession(texture);
+    }
+    return session;
+}
+
+function getSession(texture: Texture): LinkedSession {
     if (activeSession && activeSession.texture === texture) return activeSession;
     if (activeSession && activeSession.texture !== texture) {
         bakeSession();
@@ -404,16 +452,23 @@ function captureLayerSnapshotsForRotation(session: LinkedSession): Map<string, L
     return snapshots;
 }
 
-function captureCurrentRotations(): Map<string, number> {
-    let rotations = new Map<string, number>();
-    for (let el of UVEditor.getMappableElements()) {
-        if (!(el instanceof Cube)) continue;
-        for (let fkey of UVEditor.getSelectedFaces(el)) {
-            let face = el.faces[fkey as CubeFaceDirection];
-            rotations.set(faceKey(el.uuid, fkey), face.rotation || 0);
-        }
+/** With UV link, lifts the faces' pixels into layers so they can follow the rotation; the open undo edit must hold the texture */
+function beginLayerRotation(group: UVGroupRotation): LayerRotation | null {
+    let texture = UVEditor.texture;
+    if (!shouldUseLinkedMode() || !texture) return null;
+    let elements = UVEditor.getMappableElements();
+    let session = ensureSession(texture, elements);
+    createLayersForDraggedFaces(session, elements, texture);
+    return { session, snapshots: captureLayerSnapshotsForRotation(session), keys: getUVGroupFaceKeys(group) };
+}
+
+/** Turns the captured faces, and with UV link their pixels, by `degrees` from where the rotation started */
+function rotateUVGroup(group: UVGroupRotation, layers: LayerRotation | null, degrees: number) {
+    applyUVGroupRotation(group, degrees);
+    if (layers) {
+        applyLayerRotations(layers.session, layers.snapshots, key => layers.keys.has(key) ? degrees : 0);
+        layers.session.texture.updateLayerChanges(false);
     }
-    return rotations;
 }
 
 function applyLayerRotations(
@@ -432,50 +487,30 @@ function applyLayerRotations(
     syncLayerOffsets(session, UVEditor.getMappableElements(), session.texture);
 }
 
-function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
+// Corner-drag rotation for Hytale formats: each face turns on top of its own rotation, several faces as one group, with UV link the pixels follow
+function hytaleRotateFace(this: any, event: MouseEvent | TouchEvent, group: UVGroupRotation) {
     let me = event as MouseEvent;
     if (me.which === 2 || me.which === 3) return;
     event.stopPropagation();
     (window as any).convertTouchEvent(event);
 
     let elements = UVEditor.getMappableElements();
-    let texture = this.texture as Texture;
-    if (!texture) return;
+    let texture = UVEditor.texture;
+    let linked = shouldUseLinkedMode() && !!texture;
 
     Undo.initEdit({
         elements,
         uv_only: true,
-        bitmap: true,
-        textures: [texture]
-    } as any);
-
-    let session = ensureSession(texture, elements);
-    createLayersForDraggedFaces(session, elements, texture);
-
-    let faceCenter = [0, 0];
-    let points = 0;
-    for (let el of elements) {
-        if (!(el instanceof Cube)) continue;
-        for (let fkey of UVEditor.getSelectedFaces(el)) {
-            let face = el.faces[fkey as CubeFaceDirection];
-            if (face instanceof CubeFace) {
-                faceCenter[0] += face.uv[0] + face.uv[2];
-                faceCenter[1] += face.uv[1] + face.uv[3];
-                points += 2;
-            }
-        }
-    }
-    if (points === 0) return;
-    faceCenter[0] /= points;
-    faceCenter[1] /= points;
-
-    let snapshots = captureLayerSnapshotsForRotation(session);
+        bitmap: linked,
+        textures: linked && texture ? [texture] : undefined
+    });
+    let layers = beginLayerRotation(group);
 
     let frameOffset = ($ as any)(this.$refs.frame).offset();
     let pixelSize = UVEditor.getUVPixelSize();
     let centerOnScreen = [
-        faceCenter[0] * pixelSize + frameOffset.left,
-        faceCenter[1] * pixelSize + frameOffset.top,
+        group.center[0] * pixelSize + frameOffset.left,
+        group.center[1] * pixelSize + frameOffset.top,
     ];
 
     let lastAngle: number | undefined;
@@ -502,20 +537,7 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
             let rotationStep = 90 * Math.sign(lastAngle - angle);
             cumulativeRotation = (cumulativeRotation + rotationStep + 360) % 360;
 
-            for (let el of elements) {
-                if (!(el instanceof Cube)) continue;
-                if (!(el as any).getTypeBehavior?.('cube_faces')) continue;
-                for (let fkey of UVEditor.getSelectedFaces(el)) {
-                    let face = el.faces[fkey as CubeFaceDirection];
-                    if (!face) continue;
-                    face.rotation = ((face.rotation || 0) + rotationStep + 360) % 360;
-                }
-                (el as any).preview_controller.updateUV(el);
-            }
-
-            UVEditor.turnMapping();
-            applyLayerRotations(session, snapshots, () => cumulativeRotation);
-            (texture as any).updateLayerChanges(false);
+            rotateUVGroup(group, layers, cumulativeRotation);
 
             lastAngle = angle;
             UVEditor.loadData();
@@ -531,7 +553,7 @@ function linkedRotateFace(this: any, event: MouseEvent | TouchEvent) {
         (window as any).removeEventListeners(document, 'mouseup touchend', stop);
         scope.helper_lines.x = scope.helper_lines.y = -1;
         if (dragging) {
-            (texture as any).updateLayerChanges(true);
+            layers?.session.texture.updateLayerChanges(true);
             UVEditor.disableAutoUV();
             Undo.finishEdit('Rotate UV');
             setTimeout(() => scope.dragging_uv = false, 10);
@@ -714,11 +736,16 @@ export function setupNondestructiveUVMove() {
         }
     });
 
-    // Intercept rotateFace (corner drag) to rotate layers instead of corrupting texture.ctx
+    // In Hytale formats every UV rotation (corner drag, slider, Rotation menu) turns each face on top of its own rotation,
+    // several faces as one group, with UV link the pixels follow
+
     let originalRotateFace = vue.rotateFace;
     vue.rotateFace = function (event: MouseEvent | TouchEvent) {
-        if (shouldUseLinkedMode()) {
-            return linkedRotateFace.call(this, event);
+        if (isHytaleFormat()) {
+            let group = captureUVGroupRotation();
+            if (group) return hytaleRotateFace.call(this, event, group);
+            // Nothing shown to turn; with UV link the stock rotation would paint into the texture itself
+            if (shouldUseLinkedMode()) return;
         }
         return originalRotateFace.call(this, event);
     };
@@ -728,64 +755,79 @@ export function setupNondestructiveUVMove() {
         }
     });
 
-    // Intercept rotation slider to rotate layers instead of corrupting texture.ctx
     let rotationSlider = BarItems.uv_rotation as any;
-    let originalRotate = UVEditor.rotate.bind(UVEditor);
+    let originalRotate = UVEditor.rotate;
     if (rotationSlider) {
         let originalOnBefore = rotationSlider.onBefore;
         let originalOnAfter = rotationSlider.onAfter;
 
+        // Opens the undo edit (with the texture when UV link is on) and captures the faces the slider turns from `start`
+        let beginSliderRotation = (start: number, args: any[]) => {
+            originalOnBefore?.apply(rotationSlider, args);
+            // Pixels follow through layers, not Blockbench's direct texture rotation
+            UVEditor._originalPixels = null;
+            let group = captureUVGroupRotation();
+            sliderRotation = { group, start, layers: group ? beginLayerRotation(group) : null };
+        };
+
         rotationSlider.onBefore = function (...args: any[]) {
-            if (shouldUseLinkedMode()) {
-                let texture = (UVEditor as any).vue?.texture as Texture;
-                if (!texture) return originalOnBefore?.apply(this, args);
-
-                originalOnBefore?.apply(this, args);
-
-                let elements = UVEditor.getMappableElements();
-                let session = ensureSession(texture, elements);
-                createLayersForDraggedFaces(session, elements, texture);
-
-                layerRotationState = {
-                    snapshots: captureLayerSnapshotsForRotation(session),
-                    originalRotations: captureCurrentRotations(),
-                };
-                (UVEditor as any)._originalPixels = null;
-                return;
-            }
-            return originalOnBefore?.apply(this, args);
+            if (!isHytaleFormat()) return originalOnBefore?.apply(this, args);
+            beginSliderRotation(parseInt(rotationSlider.get()) || 0, args);
         };
 
         rotationSlider.onAfter = function (...args: any[]) {
-            if (layerRotationState && activeSession) {
-                (activeSession.texture as any).updateLayerChanges(true);
-                layerRotationState = null;
-            }
+            sliderRotation?.layers?.session.texture.updateLayerChanges(true);
+            sliderRotation = null;
             return originalOnAfter?.apply(this, args);
+        };
+
+        // The slider sets the angle by how far it moved, so faces keep their rotations relative to each other
+        UVEditor.rotate = function (...args: number[]) {
+            if (args.length || !isHytaleFormat()) return originalRotate.apply(UVEditor, args);
+            // Arrow keys on the focused slider change it without a press: start from the angle it showed
+            if (!sliderRotation) beginSliderRotation(UVEditor.getReferenceFace()?.rotation || 0, []);
+            let { group, start, layers } = sliderRotation!;
+            if (!group) return originalRotate.apply(UVEditor, args);
+
+            let value = parseInt(rotationSlider.get()) || 0;
+            rotateUVGroup(group, layers, value - start);
+            UVEditor.loadData();
+            // loadData shows the reference face's angle, which may not be one of the turned faces
+            rotationSlider.set(value);
         };
 
         track({
             delete() {
                 rotationSlider.onBefore = originalOnBefore;
                 rotationSlider.onAfter = originalOnAfter;
+                UVEditor.rotate = originalRotate;
             }
         });
     }
 
-    (UVEditor as any).rotate = function (...args: any[]) {
-        originalRotate(...args);
-        if (layerRotationState && activeSession) {
-            let value = parseInt(rotationSlider?.get() || '0');
-            applyLayerRotations(activeSession, layerRotationState.snapshots, key => {
-                let origRot = layerRotationState!.originalRotations.get(key) || 0;
-                return (value - origRot + 360) % 360;
-            });
-            (activeSession.texture as any).updateLayerChanges(false);
+    // Rotation menu: the reference face gets the chosen angle and every other face turns by as much
+    let originalSetRotation = UVEditor.setRotation;
+    UVEditor.setRotation = function (value: number | string) {
+        let group = captureUVGroupRotation();
+        if (!group) return originalSetRotation.call(UVEditor, value);
+
+        let reference = UVEditor.getReferenceFace();
+        let start = (group.faces.find(({ face }) => face === reference) ?? group.faces[0]).rotation;
+        let texture = UVEditor.texture;
+        let layers: LayerRotation | null = null;
+        if (shouldUseLinkedMode() && texture && Undo.current_save) {
+            // The menu's undo edit holds no pixels: reopen it with the texture before they move into layers
+            Undo.cancelEdit();
+            Undo.initEdit({ elements: UVEditor.getMappableElements(), uv_only: true, bitmap: true, textures: [texture] });
+            layers = beginLayerRotation(group);
         }
+        rotateUVGroup(group, layers, parseInt(String(value)) - start);
+        layers?.session.texture.updateLayerChanges(true);
+        UVEditor.loadData();
     };
     track({
         delete() {
-            (UVEditor as any).rotate = originalRotate;
+            UVEditor.setRotation = originalSetRotation;
         }
     });
 
